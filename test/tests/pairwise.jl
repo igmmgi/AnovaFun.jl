@@ -591,4 +591,146 @@
             @test haskey(result5, :WF1)
         end
     end
+
+    @testset "Sphericity-corrected ANOVA results (GG and HF)" begin
+        data = CSV.read(joinpath(TEST_DATA_DIR, "data_within_3.csv"), DataFrame)
+        res_none = anova(data, :dv, :subject, within = [:WF1], correction = :none)
+        res_gg = anova(data, :dv, :subject, within = [:WF1], correction = :GG)
+        res_hf = anova(data, :dv, :subject, within = [:WF1], correction = :HF)
+
+        pw_none = pairwise(emmeans(res_none, by = :WF1))
+        pw_gg = pairwise(emmeans(res_gg, by = :WF1))
+        pw_hf = pairwise(emmeans(res_hf, by = :WF1))
+
+        @test pw_gg.table.df == fill(99, 3)
+        @test pw_hf.table.df == fill(99, 3)
+        @test isapprox(pw_gg.table.SE, pw_none.table.SE, rtol = 1e-12)
+        @test isapprox(pw_gg.table.p, pw_none.table.p, rtol = 1e-12)
+        @test isapprox(pw_hf.table.SE, pw_none.table.SE, rtol = 1e-12)
+    end
+
+    @testset "Unbalanced Between 2x3: matches R emmeans pairs()" begin
+        data = CSV.read(joinpath(TEST_DATA_DIR, "data_between_unbalanced_2x3.csv"), DataFrame)
+        result = anova(data, :dv, :id, between = [:B1, :B2])
+
+        # ~ B1
+        pw_b1 = pairwise(emmeans(result, by = :B1))
+        @test pw_b1.table[1, :Estimate] ≈ -1.648443 atol = 1e-5
+        @test pw_b1.table[1, :SE] ≈ 0.8899865 atol = 1e-5
+        @test pw_b1.table[1, :df] == 52
+        @test pw_b1.table[1, :t] ≈ -1.85221 atol = 1e-4
+
+        # ~ B1 | B2
+        pw_simple = pairwise(emmeans(result, by = [:B1, :B2]), simple = :B1)
+        @test nrow(pw_simple.table) == 3
+        r_b1 = filter(r -> r.Context == "B2 = b1", pw_simple.table)[1, :]
+        @test r_b1.Estimate ≈ -0.8193547 atol = 1e-5
+        @test r_b1.SE ≈ 1.605131 atol = 1e-5
+        @test r_b1.df == 52
+
+        r_b3 = filter(r -> r.Context == "B2 = b3", pw_simple.table)[1, :]
+        @test r_b3.Estimate ≈ -3.0947876 atol = 1e-5
+        @test r_b3.SE ≈ 1.574747 atol = 1e-5
+    end
+
+    @testset "Unbalanced Mixed BBWWW with GG: simple within, between, and all contrasts match R" begin
+        data = CSV.read(
+            joinpath(TEST_DATA_DIR, "data_mixed_unbalanced_BBWWW_2x2_2x3x2.csv"),
+            DataFrame,
+        )
+        result = anova(
+            data,
+            :dv,
+            :id,
+            between = [:B1, :B2],
+            within = [:W1, :W2, :W3],
+            correction = :GG,
+        )
+        em_bw = emmeans(result, by = [:B1, :W1])
+
+        # Simple within contrasts: W1 | B1 (must account for within-subject correlation!)
+        pw_w1 = pairwise(em_bw, simple = :W1)
+        @test nrow(pw_w1.table) == 2
+        g1 = filter(r -> r.Context == "B1 = g1", pw_w1.table)[1, :]
+        @test g1.Estimate ≈ -4.688888 atol = 1e-5
+        @test g1.SE ≈ 0.2169720 atol = 1e-5
+        @test g1.df == 33
+        @test g1.t ≈ -21.6106 atol = 1e-3
+        @test g1.p < 1e-18
+
+        g2 = filter(r -> r.Context == "B1 = g2", pw_w1.table)[1, :]
+        @test g2.Estimate ≈ -3.027128 atol = 1e-5
+        @test g2.SE ≈ 0.2175452 atol = 1e-5
+        @test g2.df == 33
+        @test g2.t ≈ -13.9149 atol = 1e-3
+
+        # Simple between contrasts: B1 | W1
+        pw_b1 = pairwise(em_bw, simple = :B1)
+        w1a = filter(r -> r.Context == "W1 = w1a", pw_b1.table)[1, :]
+        @test w1a.Estimate ≈ -9.571405 atol = 1e-5
+        @test w1a.SE ≈ 2.876453 atol = 1e-5
+        @test w1a.df == 33
+        @test w1a.p ≈ 0.00216088 atol = 1e-5
+
+        w1b = filter(r -> r.Context == "W1 = w1b", pw_b1.table)[1, :]
+        @test w1b.Estimate ≈ -7.909644 atol = 1e-5
+        @test w1b.SE ≈ 2.920203 atol = 1e-5
+
+        # All pairwise (including diagonal mixed contrasts)
+        pw_all = pairwise(em_bw)
+        diag_row = filter(r -> r.Contrast == "g1, w1a - g2, w1b", pw_all.table)[1, :]
+        @test diag_row.Estimate ≈ -12.598533 atol = 1e-5
+        @test diag_row.SE ≈ 2.8984685 atol = 1e-5
+        @test diag_row.df == 33
+    end
+
+    @testset "Unbalanced Mixed BWW with HF and Bonferroni: matches R emmeans" begin
+        data = CSV.read(
+            joinpath(TEST_DATA_DIR, "data_mixed_unbalanced_BWW_2_3x3.csv"),
+            DataFrame,
+        )
+        result =
+            anova(data, :dv, :id, between = [:B1], within = [:W1, :W2], correction = :HF)
+        pw = pairwise(emmeans(result, by = [:B1, :W1]), simple = :W1, adjust = :bonferroni)
+
+        @test nrow(pw.table) == 6
+        r1 = filter(r -> r.Contrast == "G1, a1 - G1, a2", pw.table)[1, :]
+        @test r1.Estimate ≈ -1.953876 atol = 1e-5
+        @test r1.SE ≈ 1.604466 atol = 1e-5
+        @test r1.df == 21
+        @test r1.p_adj ≈ 0.71045 atol = 1e-4
+
+        r3 = filter(r -> r.Contrast == "G1, a2 - G1, a3", pw.table)[1, :]
+        @test r3.Estimate ≈ -3.215774 atol = 1e-5
+        @test r3.SE ≈ 2.251923 atol = 1e-5
+        @test r3.p_adj ≈ 0.503977 atol = 1e-4
+
+        r5 = filter(r -> r.Contrast == "G2, a1 - G2, a3", pw.table)[1, :]
+        @test r5.Estimate ≈ 0.419985 atol = 1e-5
+        @test r5.SE ≈ 3.055123 atol = 1e-5
+        @test r5.p_adj ≈ 1.0 atol = 1e-6
+    end
+
+    @testset "Holm adjustment matches R p.adjust(..., 'holm') and emmeans" begin
+        # Exact step-down monotonicity check vs R p.adjust(c(0.01, 0.04, 0.03, 0.20), "holm")
+        @test AnovaFun._adjust_pvalues([0.01, 0.04, 0.03, 0.20], :holm, 4) ≈
+              [0.04, 0.09, 0.09, 0.20]
+
+        data = CSV.read(joinpath(TEST_DATA_DIR, "data_within_3.csv"), DataFrame)
+        result = anova(data, :dv, :subject, within = [:WF1])
+        em = emmeans(result, by = :WF1)
+        pw_holm = pairwise(em, adjust = :holm)
+        pw_bonf = pairwise(em, adjust = :bonferroni)
+
+        # R: pairs(em, adjust="holm") & confint(pairs(em, adjust="holm"))
+        r1 = filter(r -> r.Contrast == "F1_L1 - F1_L2", pw_holm.table)[1, :]
+        r2 = filter(r -> r.Contrast == "F1_L1 - F1_L3", pw_holm.table)[1, :]
+        r3 = filter(r -> r.Contrast == "F1_L2 - F1_L3", pw_holm.table)[1, :]
+        @test r1.p_adj ≈ 1.0 atol = 1e-6
+        @test r2.p_adj ≈ 1.0 atol = 1e-6
+        @test r3.p_adj ≈ 0.9280462 atol = 1e-5
+        # Simultaneous CIs match Bonferroni CIs (matching R emmeans)
+        @test pw_holm.table.Lower ≈ pw_bonf.table.Lower
+        @test pw_holm.table.Upper ≈ pw_bonf.table.Upper
+    end
 end

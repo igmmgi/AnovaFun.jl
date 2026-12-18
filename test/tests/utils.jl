@@ -123,4 +123,54 @@
         agg_data2 = AnovaFun.aggregate(data, :dv, :subject, nothing, nothing)
         @test agg_data2 isa DataFrame
     end
+
+    @testset "_within_errors on collapsed multi-factor mixed design" begin
+        data = CSV.read(
+            joinpath(TEST_DATA_DIR, "data_mixed_unbalanced_BBWWW_2x2_2x3x2.csv"),
+            DataFrame,
+        )
+        res = anova(data, :dv, :id; between = [:B1, :B2], within = [:W1, :W2, :W3])
+        em = emmeans(res; by = [:B1, :W1])
+        AnovaFun.errorbar_limits!(em, :withinSE)
+
+        # For J = 2 within-subjects levels within each between group, Cousineau-Morey
+        # withinSE equals exact paired difference SE / sqrt(2) on participant means.
+        agg = combine(groupby(data, [:id, :B1, :W1]), :dv => mean => :dv)
+        for b in ["g1", "g2"]
+            sub = filter(r -> r.B1 == b, agg)
+            w1a = sort(filter(r -> r.W1 == "w1a", sub), :id).dv
+            w1b = sort(filter(r -> r.W1 == "w1b", sub), :id).dv
+            expected_se = std(w1a .- w1b) / sqrt(2 * length(w1a))
+            rows = filter(r -> startswith(r.Level, "$b, "), em.means)
+            @test nrow(rows) == 2
+            @test all(e -> isapprox(e, expected_se, rtol = 1e-10), rows.error)
+        end
+
+        # Verify _prepare_plot_data collapses unplotted within factors to 1 row per participant × plotted cell
+        plot_data = AnovaFun._prepare_plot_data(em, :W1, :B1, nothing, nothing)
+        @test nrow(plot_data.raw_data) == 37 * 2
+    end
+
+    @testset "Trial-level within balance check and informative missing-cell error" begin
+        # Trial-level data (multiple trials per cell) should not be flagged as unbalanced
+        df_trials = DataFrame(
+            id = repeat(1:5, inner = 12),
+            W1 = repeat(["a", "b"], inner = 6, outer = 5),
+            W2 = repeat(["x", "y"], inner = 3, outer = 10),
+            dv = randn(60),
+        )
+        @test AnovaFun.check_within_balance(df_trials, :id, [:W1, :W2]) == 0
+
+        # Removing one subject's cell should be caught with condition label in error message
+        df_missing = filter(r -> !(r.id == 2 && r.W1 == "b" && r.W2 == "y"), df_trials)
+        @test AnovaFun.check_within_balance(df_missing, :id, [:W1, :W2]) == 1
+        err = try
+            AnovaFun._subject_condition_matrix(df_missing, :dv, :id, [:W1, :W2]; aggregate = true)
+            nothing
+        catch e
+            e
+        end
+        @test err isa ArgumentError
+        @test occursin("W1=b, W2=y", sprint(showerror, err))
+    end
 end

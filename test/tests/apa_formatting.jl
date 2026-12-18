@@ -188,4 +188,40 @@
               "*M* = 1.23 ms, *95% CI* [1.00, 1.46]"
 
     end
+
+    @testset "sphericity omits ε == 1.0, fstat supports η²G, and tstat supports PairwiseResult" begin
+        dm = CSV.read(
+            joinpath(TEST_DATA_DIR, "data_mixed_unbalanced_BBWWW_2x2_2x3x2.csv"),
+            DataFrame,
+        )
+        rm = anova(
+            dm,
+            :dv,
+            :id;
+            between = [:B1, :B2],
+            within = [:W1, :W2, :W3],
+            correction = :GG,
+            effect_size = :ges,
+        )
+
+        # Between-subjects and 2-level within effects have ε = 1.0 -> sphericity() returns ""
+        @test sphericity(rm, "B1") == ""
+        @test sphericity(rm, "W1") == ""
+        @test !occursin("epsilon", fstat(rm, "B1"; format = :text))
+        @test !occursin("epsilon", fstat(rm, "W1"; format = :text))
+
+        # 3-level within effect W2 has ε < 1.0 -> sphericity() returns formatted ε
+        @test occursin("epsilon", sphericity(rm, "W2"; format = :text))
+        @test occursin("eta_G^2", fstat(rm, "B1"; format = :text))
+        @test occursin("\\eta_G^2", fstat(rm, "B1"; format = :latex))
+
+        # tstat(PairwiseResult, ...)
+        pw = pairwise(emmeans(rm; by = [:B1, :W1]), simple = :W1, adjust = :holm)
+        s_idx = tstat(pw, 1; format = :text)
+        s_str = tstat(pw, "g1, w1a - g1, w1b"; context = "B1 = g1", format = :text)
+        @test s_idx == s_str
+        @test occursin("t(33) = -21.61", s_idx)
+        @test occursin("p < .001", s_idx)
+        @test_throws ArgumentError tstat(pw, "nonexistent")
+    end
 end

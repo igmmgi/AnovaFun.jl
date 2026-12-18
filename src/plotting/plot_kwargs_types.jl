@@ -148,7 +148,7 @@ The top-level `legend=false` kwarg maps to `show=false`.
 """
 Base.@kwdef struct LegendKwargs
     show::Bool = true
-    when_faceting::Bool = true
+    when_faceting::Bool = false
     title::Any = nothing
     labels::Any = nothing
     position::Any = :rt

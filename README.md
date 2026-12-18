@@ -12,21 +12,22 @@ A Julia package for analysis of factorial experiments, including repeated measur
 
 ## Features
 
-- **Between-subjects ANOVA** - Compare groups across independent subjects
-- **Within-subjects (Repeated Measures) ANOVA** - Compare conditions within the same subjects
-- **Mixed-design ANOVA** - Combine between and within factors
-- **Estimated Marginal Means (emmeans)** - Calculate marginal means with confidence intervals
-- **Pairwise Comparisons** - Post-hoc tests with multiple comparison adjustments
-- **Sphericity Corrections** - Greenhouse-Geisser and Huynh-Feldt corrections
-- **Effect Sizes** - η² (eta squared), partial η², and ω² (omega squared)
-- **Power Analysis** - Simulation-based power analysis
-- **Basic Plots** - Interactive plots via GLMakie or publication quality outputs via CairoMakie for ANOVA/emmeans results
-- **Output** - APA formatted tables and stats to latex, markdown, or text via PrettyTables
+- **Between-subjects ANOVA** - Exact Type III ANOVA for balanced and unbalanced designs
+- **Within-subjects (Repeated Measures) ANOVA** - Exact Type III repeated-measures ANOVA
+- **Mixed-design ANOVA** - Arbitrary numbers of between- and within-subjects factors (balanced or unbalanced)
+- **Estimated Marginal Means (`emmeans`)** - Unweighted EMMs and confidence intervals matching R's `afex` + `emmeans`
+- **Pairwise Comparisons (`pairwise`)** - Post-hoc contrasts with `:none`, `:bonferroni`, `:holm`, and `:sidak` adjustments
+- **Sphericity Tests & Corrections** - Mauchly's test plus Greenhouse-Geisser (`:GG`) and Huynh-Feldt (`:HF`) corrections for within and mixed designs
+- **Effect Sizes** - Partial η²ₚ (`:pes`), generalized η²G (`:ges`), η² (`:es`), and ω² (`:os`)
+- **t-tests** - Paired (with optional participant `id` alignment) and independent (Student and Welch) t-tests
+- **Power Analysis** - Simulation-based power analysis and sample size estimation
+- **Plots** - Interactive plots via GLMakie or publication-quality outputs via CairoMakie for ANOVA/emmeans results
+- **APA Output** - Publication-ready tables (`PrettyTables`) and inline APA formatters (`fstat`, `tstat`, `m_ci`) to LaTeX, Markdown, or plain text
 
 ## Installation
 
 ```julia
-# From the  Julia General Registry
+# From the Julia General Registry
 using Pkg
 Pkg.add("AnovaFun")
 
@@ -123,7 +124,7 @@ result = anova(data, :RT, :Subject, within = [:PreviousCongruency, :CurrentCongr
 
 ```julia
 result # default show method
-result.table # for full anove table
+result.table # for full ANOVA table
 ```
 
 | Effect                                 | DFn | DFd | F      | p      | sig¹   | η²ₚ   |
@@ -141,17 +142,17 @@ result.table # for full anove table
 result_emm = emmeans(result)
 ```
 
-| Effect                                 | Level                    | N   | Mean   | SE   | Lower  | Upper  | error |
-| -------------------------------------- | ------------------------ | --- | ------ | ---- | ------ | ------ | ----- |
-| Grand Mean                             | Overall                  | 30  | 551.33 | 3.73 | 543.7  | 558.96 | 3.73  |
-| PreviousCongruency                     | Congruent                | 30  | 550.94 | 3.80 | 543.2  | 558.68 | 3.80  |
-| PreviousCongruency                     | Incongruent              | 30  | 551.72 | 3.80 | 543.98 | 559.46 | 3.80  |
-| CurrentCongruency                      | Congruent                | 30  | 532.85 | 3.80 | 525.11 | 540.59 | 3.80  |
-| CurrentCongruency                      | Incongruent              | 30  | 569.82 | 3.80 | 562.08 | 577.56 | 3.80  |
-| PreviousCongruency × CurrentCongruency | Congruent, Congruent     | 30  | 524.08 | 5.37 | 513.1  | 535.06 | 5.37  |
-| PreviousCongruency × CurrentCongruency | Congruent, Incongruent   | 30  | 577.80 | 5.37 | 566.82 | 588.78 | 5.37  |
-| PreviousCongruency × CurrentCongruency | Incongruent, Congruent   | 30  | 541.61 | 5.37 | 530.63 | 552.59 | 5.37  |
-| PreviousCongruency × CurrentCongruency | Incongruent, Incongruent | 30  | 561.83 | 5.37 | 550.85 | 572.81 | 5.37  |
+| Effect                                 | Level                    | N   | Mean   | SD    | SE   | Lower  | Upper  |
+| -------------------------------------- | ------------------------ | --- | ------ | ----- | ---- | ------ | ------ |
+| Grand Mean                             | Overall                  | 30  | 551.33 | 10.46 | 1.91 | 547.42 | 555.24 |
+| PreviousCongruency                     | Congruent                | 30  | 550.94 | 14.17 | 2.59 | 545.65 | 556.23 |
+| PreviousCongruency                     | Incongruent              | 30  | 551.72 | 15.21 | 2.78 | 546.04 | 557.40 |
+| CurrentCongruency                      | Congruent                | 30  | 532.85 | 11.61 | 2.12 | 528.51 | 537.18 |
+| CurrentCongruency                      | Incongruent              | 30  | 569.82 | 16.81 | 3.07 | 563.54 | 576.09 |
+| PreviousCongruency × CurrentCongruency | Congruent, Congruent     | 30  | 524.08 | 17.48 | 3.19 | 517.56 | 530.61 |
+| PreviousCongruency × CurrentCongruency | Congruent, Incongruent   | 30  | 577.80 | 22.60 | 4.13 | 569.36 | 586.24 |
+| PreviousCongruency × CurrentCongruency | Incongruent, Congruent   | 30  | 541.61 | 20.05 | 3.66 | 534.12 | 549.09 |
+| PreviousCongruency × CurrentCongruency | Incongruent, Incongruent | 30  | 561.83 | 22.77 | 4.16 | 553.33 | 570.34 |
 
 ### Step 5: Create Plots
 
@@ -188,7 +189,7 @@ plot_anova(result,
            plot_type = :line)
 ```
 
-<img src="test/plot_anova_outputs/line/026_Example_2x2_data.png" width="500">
+<img src="docs/src/assets/examples/line_example.png" width="500">
 
 #### Bar Plot
 
@@ -200,7 +201,7 @@ plot_anova(result,
            plot_type = :bar)
 ```
 
-<img src="test/plot_anova_outputs/bar/026_Example_2x2_data.png" width="500">
+<img src="docs/src/assets/examples/bar_example.png" width="500">
 
 #### Raincloud Plot
 
@@ -212,7 +213,7 @@ plot_anova(result,
            plot_type = :raincloud)
 ```
 
-<img src="test/plot_anova_outputs/raincloud/023_Example_2x2_data.png" width="500">
+<img src="docs/src/assets/examples/raincloud_example.png" width="500">
 
 #### Box Plot
 
@@ -224,7 +225,7 @@ plot_anova(result,
            plot_type = :boxplot)
 ```
 
-<img src="test/plot_anova_outputs/boxplot/021_Example_2x2_data.png" width="500">
+<img src="docs/src/assets/examples/boxplot_example.png" width="500">
 
 #### Violin Plot
 
@@ -236,7 +237,7 @@ plot_anova(result,
            plot_type = :violin)
 ```
 
-<img src="test/plot_anova_outputs/violin/024_Example_2x2_data.png" width="500">
+<img src="docs/src/assets/examples/violin_example.png" width="500">
 
 #### Custom Raincloud Plot with Connected Individual Points
 
@@ -249,7 +250,7 @@ plot_anova(result,
            individual_data = :connected_points)
 ```
 
-<img src="test/plot_anova_outputs/raincloud_custom_2x2/005_Connected_points.png" width="500">
+<img src="docs/src/assets/examples/raincloud_2x2_connected.png" width="500">
 
 #### Custom Raincloud Plot
 
@@ -261,7 +262,7 @@ plot_anova(result,
            plot_type = :raincloud_custom)
 ```
 
-<img src="test/plot_anova_outputs/raincloud_custom/031_Example_2x2_data.png" width="500">
+<img src="docs/src/assets/examples/raincloud_custom_example.png" width="500">
 
 #### Custom Theme Examples
 
@@ -281,7 +282,7 @@ fig = plot_anova(result,
 )
 ```
 
-<img src="test/plot_anova_outputs/raincloud_custom_2x2/002_Custom_theme.png" width="500">
+<img src="docs/src/assets/examples/raincloud_2x2_theme.png" width="500">
 
 ```julia
 # Using Makie's built-in ggplot2 theme
@@ -293,7 +294,7 @@ fig = plot_anova(result,
 )
 ```
 
-<img src="test/plot_anova_outputs/line/027_ggplot2_theme.png" width="500">
+<img src="docs/src/assets/examples/line_ggplot2_theme.png" width="500">
 
 ```julia
 custom_theme = Theme(
@@ -325,7 +326,7 @@ fig = plot_anova(result,
 )
 ```
 
-<img src="test/plot_anova_outputs/bar/027_Custom_theme_1.png" width="500">
+<img src="docs/src/assets/examples/bar_custom_theme.png" width="500">
 
 ## Citation
 

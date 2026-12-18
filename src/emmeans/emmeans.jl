@@ -93,6 +93,9 @@ function emmeans(
         end
     end
 
+    # Fit unified multivariate linear model (matches R's afex + emmeans multivariate model)
+    mlm_model = _build_emmeans_mlm(result)
+
     # DataFrame for marginal means 
     means_data = DataFrame(
         Effect = String[],
@@ -108,7 +111,7 @@ function emmeans(
 
     # Only include grand mean if by is nothing (computing all effects)
     if isnothing(by)
-        mean_row, _ = _grand_mean(result.data, result.dv, result.design.n_id, level)
+        mean_row = _grand_mean(result, mlm_model, level)
         push!(means_data, mean_row)
     end
 
@@ -171,7 +174,7 @@ function emmeans(
             level_parts = [string(group[1, f]) for f in factor_order_for_level]
             level_str = join(level_parts, ", ")
 
-            # Aggregate to subject level - each subject contributes one mean value
+            # Aggregate to subject level for descriptive N and SD
             id_means = _aggregate_to_id_means(
                 group,
                 effect_factors,
@@ -179,21 +182,14 @@ function emmeans(
                 result.id,
                 result.dv,
             )
-
-            # Compute mean
-            cell_mean = mean(id_means[!, result.dv])
             n_id = nrow(id_means)
-            n_observations = nrow(group)
-
-            # Compute SD (standard deviation of subject-level means)
             cell_sd = n_id > 1 ? std(id_means[!, result.dv]) : 0.0
 
-            # Compute SE, df_error, and MSE
-            se, df_error, _, _ =
-                _emmeans_se(result.dv, effect_factors, result, id_means, n_observations)
-
-            # Get df for CI calculation and adjustment 
-            df_error = _get_df_for_ci(result, effect_factors, df_error)
+            # Compute exact unweighted EMM, MLM SE, and integer residual df
+            level_map =
+                Dict{Symbol,String}(f => string(group[1, f]) for f in effect_factors)
+            cell_mean, se = _mlm_emm_mean_se(mlm_model, level_map)
+            df_error = mlm_model.df_err
             margin = _adjust_ci(se, df_error, adjust, n_levels, 1 - level)
 
             push!(
@@ -216,20 +212,171 @@ function emmeans(
     return EmmeansResult(means_data, result, level, group_normalized)
 end
 
-function _grand_mean(data::DataFrame, dv::Symbol, n_id::Int, level::Float64)
+# ============================================================================
+# Unified MLM Engine for Estimated Marginal Means & Pairwise Contrasts
+# ============================================================================
+# Fits the subject-level multivariate linear model Y = X * B + E (Type III / contr.sum
+# between-subjects design matrix X and full within-subjects response matrix Y) and
+# computes exact unweighted EMMs, SEs, and contrast SEs matching R's afex + emmeans
+# (model = "multivariate") for all balanced and unbalanced designs, independent of
+# any sphericity correction applied to the ANOVA table.
+# ============================================================================
 
-    grand_mean = mean(data[!, dv])
-    grand_var = var(data[!, dv])
-    grand_sd = sqrt(grand_var)
-    grand_se = sqrt(grand_var / n_id)
-    df_grand = n_id - 1
+function _build_emmeans_mlm(result::AnovaResult)
+    data = result.data
+    dv = result.dv
+    id = result.id
+    between_factors = result.design.between_factors
+    within_factors = result.design.within_factors
+
+    # Build 1-row-per-subject DataFrame and response matrix Y (N × K)
+    if isempty(within_factors)
+        # Pure between-subjects: `data` already has 1 row per observation (supports reused ids across groups)
+        subject_df = sort(data, id)
+        Y = reshape(Float64.(subject_df[!, dv]), nrow(subject_df), 1)
+    else
+        ids = sort(unique(data[!, id]))
+        subject_df = if isempty(between_factors)
+            DataFrame(id => ids)
+        else
+            df_s = combine(groupby(data, id), [b => first => b for b in between_factors]...)
+            sort!(df_s, id)
+        end
+        Y = _subject_condition_matrix(data, dv, id, within_factors; aggregate = true)
+    end
+
+    # Between-subjects contr.sum design matrix X (N × p_B)
+    X, _ = _between_design_matrix(subject_df, between_factors)
+
+    mlm = _fit_mlm_type3(X, Y)
+    df_err = mlm.df_error
+    Σ_E = (mlm.E' * mlm.E) / df_err
+
+    # Precompute between-factor cell grid and corresponding design-matrix rows
+    if isempty(between_factors)
+        X_grid = ones(Float64, 1, 1)
+        b_grid_strs = [Dict{Symbol,String}()]
+    else
+        b_level_lists = [sort(unique(subject_df[!, b])) for b in between_factors]
+        b_combos = vec(collect(Iterators.product(b_level_lists...)))
+        b_grid_df = DataFrame()
+        for (j, b) in enumerate(between_factors)
+            b_grid_df[!, b] = [c[j] for c in b_combos]
+        end
+        X_grid, _ = _between_design_matrix(b_grid_df, between_factors)
+        b_grid_strs = [
+            Dict{Symbol,String}(
+                between_factors[j] => string(c[j]) for j in eachindex(between_factors)
+            ) for c in b_combos
+        ]
+    end
+
+    # Precompute within-factor cell grid matching _subject_condition_matrix column order
+    # (lexicographical / row-major: last within factor varies fastest)
+    w_grid_strs = if isempty(within_factors)
+        [Dict{Symbol,String}()]
+    else
+        w_level_lists = [sort(unique(data[!, f])) for f in within_factors]
+        [
+            let combo = reverse(rev_combo)
+                Dict{Symbol,String}(
+                    within_factors[j] => string(combo[j]) for j in eachindex(within_factors)
+                )
+            end for rev_combo in Iterators.product(reverse(w_level_lists)...)
+        ]
+    end
+
+    return (
+        B_hat = mlm.B_hat,
+        XtX_inv = mlm.XtX_inv,
+        Σ_E = Σ_E,
+        df_err = df_err,
+        between_factors = between_factors,
+        within_factors = within_factors,
+        X_grid = X_grid,
+        b_grid_strs = b_grid_strs,
+        w_grid_strs = w_grid_strs,
+        K = size(Y, 2),
+    )
+end
+
+function _mlm_emm_weights(mlm_model, level_map::Dict{Symbol,String})
+    # Between-subjects weight vector v (unweighted average over matching between cells)
+    b_constraints = [
+        (b, level_map[b]) for b in mlm_model.between_factors if haskey(level_map, b)
+    ]
+    b_rows = [
+        r for (r, cell) in enumerate(mlm_model.b_grid_strs) if
+        all(cell[b] == val for (b, val) in b_constraints)
+    ]
+    isempty(b_rows) && throw(
+        ArgumentError("No between-subjects cells match level specification: $level_map"),
+    )
+    v = vec(mean(@view(mlm_model.X_grid[b_rows, :]); dims = 1))
+
+    # Within-subjects weight vector w (unweighted average over matching within cells)
+    w_constraints = [
+        (f, level_map[f]) for f in mlm_model.within_factors if haskey(level_map, f)
+    ]
+    w_cols = [
+        c for (c, cell) in enumerate(mlm_model.w_grid_strs) if
+        all(cell[f] == val for (f, val) in w_constraints)
+    ]
+    isempty(w_cols) && throw(
+        ArgumentError("No within-subjects cells match level specification: $level_map"),
+    )
+    w = zeros(Float64, mlm_model.K)
+    w[w_cols] .= 1.0 / length(w_cols)
+
+    return v, w
+end
+
+function _mlm_emm_mean_se(mlm_model, level_map::Dict{Symbol,String})
+    v, w = _mlm_emm_weights(mlm_model, level_map)
+    est = dot(v, mlm_model.B_hat * w)
+    var_est = max(0.0, dot(v, mlm_model.XtX_inv * v) * dot(w, mlm_model.Σ_E * w))
+    return est, sqrt(var_est)
+end
+
+function _mlm_contrast_se_df(
+    mlm_model,
+    level_i_map::Dict{Symbol,String},
+    level_j_map::Dict{Symbol,String},
+)
+    v_i, w_i = _mlm_emm_weights(mlm_model, level_i_map)
+    v_j, w_j = _mlm_emm_weights(mlm_model, level_j_map)
+
+    XtX_vi = mlm_model.XtX_inv * v_i
+    XtX_vj = mlm_model.XtX_inv * v_j
+    Σ_wi = mlm_model.Σ_E * w_i
+    Σ_wj = mlm_model.Σ_E * w_j
+
+    var_diff = max(
+        0.0,
+        dot(v_i, XtX_vi) * dot(w_i, Σ_wi) +
+        dot(v_j, XtX_vj) * dot(w_j, Σ_wj) -
+        2.0 * dot(v_i, XtX_vj) * dot(w_i, Σ_wj),
+    )
+    return sqrt(var_diff), mlm_model.df_err
+end
+
+function _grand_mean(result::AnovaResult, mlm_model, level::Float64)
+    grand_mean, grand_se = _mlm_emm_mean_se(mlm_model, Dict{Symbol,String}())
+    df_grand = mlm_model.df_err
+    n_id = result.design.n_id
+
+    subj_means = if isempty(result.design.within_factors)
+        result.data
+    else
+        combine(groupby(result.data, result.id), result.dv => mean => result.dv)
+    end
+    grand_sd = nrow(subj_means) > 1 ? std(subj_means[!, result.dv]) : 0.0
 
     # Grand mean has only 1 level, so no adjustment needed
     t_crit_grand = quantile(TDist(df_grand), (1 + level) / 2)
     margin_grand = t_crit_grand * grand_se
 
-    # Create mean data row
-    mean_row = (
+    return (
         Effect = "Grand Mean",
         Level = "Overall",
         N = n_id,
@@ -240,99 +387,6 @@ function _grand_mean(data::DataFrame, dv::Symbol, n_id::Int, level::Float64)
         Upper = grand_mean + margin_grand,
         error = grand_se,
     )
-
-    # Create error term row
-    error_row = (Effect = "Grand Mean", DFn = 1, DFd = df_grand, MSE = grand_var)
-
-    return mean_row, error_row
-end
-
-
-function _get_df_for_ci(aov::AnovaResult, effect_factors::Vector{Symbol}, df_error::Int)
-    if aov.design.type == :within
-        return aov.design.n_id - 1
-    elseif aov.design.type == :mixed
-        # In a mixed design, individual effects can be pure between-subjects (e.g., just BF1)
-        # or involve within-subjects factors (e.g., WF1 or BF1 × WF1)
-        # Check if THIS SPECIFIC EFFECT has within factors
-        has_within = any(f -> f ∈ aov.design.within_factors, effect_factors)
-        if has_within
-            intercept_info = _get_anova_row_info(aov, "Intercept")
-            return intercept_info.dfd
-        else
-            return df_error
-        end
-    else # between-subjects design
-        return df_error
-    end
-end
-
-
-function _se_within_subjects_pure(group::AbstractDataFrame, dv::Symbol, n_id::Int)::Float64
-    return sqrt(var(group[!, dv]) / n_id)
-end
-
-function _se_within_subjects_mixed(
-    group::AbstractDataFrame,
-    dv::Symbol,
-    design::DesignInfo,
-    n_id::Int,
-)::Float64
-    # Group by between-subjects factors to pool variance within each group
-    groups = groupby(group, design.between_factors)
-    ss_pooled = 0.0
-    df_pooled = 0
-    for g in groups
-        vals = g[!, dv]
-        m = mean(vals)
-        ss_pooled += sum((vals .- m) .^ 2)
-        df_pooled += length(vals) - 1
-    end
-    return sqrt((ss_pooled / df_pooled) / n_id)
-end
-
-# Compute standard error for estimated marginal means
-# **Between-subjects factors** (pure between or between part of mixed):
-#    - Uses pooled MSE from ANOVA model (homogeneity of variance)
-#    - Formula: SE = √(MSE / n)
-#    - Same SE for all levels within a factor
-#
-# **Within-subjects factors** (pure within or within part of mixed):
-#    - Uses cell-specific variance (allows heterogeneity)
-#    - Formula: SE = √(var(level) / n)
-#    - Different SE possible for each level
-function _emmeans_se(
-    dv::Symbol,
-    effect_factors::Vector{Symbol},
-    anova_result::AnovaResult,
-    group::AbstractDataFrame,
-    n_observations::Int,
-)
-
-    n_observations <= 1 && return 0.0, 1, 0.0, 1
-    n_id = nrow(group)
-
-    # Check if effect involves within factors
-    has_within = any(f -> f ∈ anova_result.design.within_factors, effect_factors)
-
-    # Get error term info from ANOVA table 
-    all_factors_ordered = all_factors(anova_result.design)
-    effect_name = _effect_name(effect_factors, all_factors_ordered)
-    anova_info = _get_anova_row_info(anova_result, effect_name)
-
-    isnothing(anova_info) &&
-        throw(ArgumentError("Effect '$effect_name' not found in ANOVA table."))
-
-    # Calculate SE using appropriate method based on effect type
-    se = if !has_within # Pure between-subjects effect: use pooled MSE
-        sqrt(anova_info.mse / n_observations)
-    elseif isempty(anova_result.design.between_factors) # Pure within-subjects design: use cell-specific variance
-        _se_within_subjects_pure(group, dv, n_id)
-    else # Mixed design with within-subjects component: pool variance excluding between-subjects variance
-        _se_within_subjects_mixed(group, dv, anova_result.design, n_id)
-    end
-
-    return se, anova_info.dfd, anova_info.mse, anova_info.dfn
 end
 
 

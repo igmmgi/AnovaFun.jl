@@ -396,11 +396,6 @@ function _add_points!(
             x_offset = _calculate_dodge_offset(plot_idx, n_dodge_groups, spacing)
             x_pos_base = x_pos + x_offset
 
-            if isnothing(y_level) && !isempty(points_data)
-                grouped = groupby(points_data, id_col)
-                points_data = combine(grouped, dv => mean => dv)
-            end
-
             x_values_for_level = Float64[]
             y_values_for_level = Float64[]
             subjects_for_level = Any[]

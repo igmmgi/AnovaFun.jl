@@ -102,4 +102,33 @@
 
         @test_throws ArgumentError emmeans_table(em; backend = :invalid)
     end
+
+    @testset "GG DF rounding in anova_table and no internal error col in emmeans_table" begin
+        dm = CSV.read(
+            joinpath(TEST_DATA_DIR, "data_mixed_unbalanced_BBWWW_2x2_2x3x2.csv"),
+            DataFrame,
+        )
+        rm = anova(
+            dm,
+            :dv,
+            :id;
+            between = [:B1, :B2],
+            within = [:W1, :W2, :W3],
+            correction = :GG,
+            effect_size = :ges,
+        )
+        io = IOBuffer()
+        anova_table(rm; io = io)
+        aov_out = String(take!(io))
+        @test occursin("η²G", aov_out)
+        # Corrected DF for W2 is ~1.02 (not 15-decimal float)
+        @test occursin("1.02", aov_out)
+        @test !occursin("1.01793", aov_out)
+
+        em = emmeans(rm; by = [:B1, :W1])
+        io2 = IOBuffer()
+        emmeans_table(em; io = io2)
+        em_out = String(take!(io2))
+        @test !occursin("error", em_out)
+    end
 end

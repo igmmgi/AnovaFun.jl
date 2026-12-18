@@ -58,7 +58,7 @@ Results from an ANOVA analysis.
 - `data::DataFrame`: Original data used for analysis (in long format)
 - `dv::Symbol`: Dependent variable column name
 - `id::Symbol`: Subject/participant identifier column name
-- `table::DataFrame`: ANOVA table with test statistics. Columns include: Effect, DFn, DFd, SSn, SSd, MSE, F, p, sig, and optionally ε (epsilon), η², η²ₚ, ω²
+- `table::DataFrame`: ANOVA table with test statistics. Columns include: Effect, DFn, DFd, SSn, SSd, MSE, F, p, sig, and optionally ε (epsilon), η²ₚ, η²G, η², ω²
 - `design::DesignInfo`: Design metadata containing type (`:between`, `:within`, or `:mixed`), factors, and number of subjects
 - `model`: Fitted linear model (GLM.TableRegressionModel) for diagnostics. Use `model(result)` to access GLM functions like `residuals()`, `fitted()`, `coef()`, etc.
 
@@ -243,28 +243,22 @@ function _format_factors_with_levels(data::DataFrame, factors::Vector{Symbol})
     return join(factor_strings, " × ")
 end
 
-# Pretty printing - dispatch on design type
 function Base.show(io::IO, ::MIME"text/plain", r::AnovaResult)
+    header =
+        r.design.type == :between ? "Between-Subjects ANOVA" :
+        r.design.type == :within ? "Within-Subjects ANOVA" : "Mixed-Design ANOVA"
+    println(io, header)
+    println(io, "  N subjects: ", n_id(r))
     if r.design.type == :between
-        println(io, "Between-Subjects ANOVA")
-        factors_str = _format_factors_with_levels(r.data, between_factors(r))
-        println(io, "  N subjects: ", n_id(r))
-        println(io, "  Factors (levels): ", factors_str)
+        println(io, "  Factors (levels): ", _format_factors_with_levels(r.data, between_factors(r)))
     elseif r.design.type == :within
-        println(io, "Within-Subjects ANOVA")
-        factors_str = _format_factors_with_levels(r.data, within_factors(r))
-        println(io, "  N subjects: ", n_id(r))
-        println(io, "  Factors (levels): ", factors_str)
-    else # :mixed
-        println(io, "Mixed-Design ANOVA")
-        between_str = _format_factors_with_levels(r.data, between_factors(r))
-        within_str = _format_factors_with_levels(r.data, within_factors(r))
-        println(io, "  N subjects: ", n_id(r))
-        println(io, "  Between (levels): ", between_str)
-        println(io, "  Within (levels): ", within_str)
+        println(io, "  Factors (levels): ", _format_factors_with_levels(r.data, within_factors(r)))
+    else
+        println(io, "  Between (levels): ", _format_factors_with_levels(r.data, between_factors(r)))
+        println(io, "  Within (levels): ", _format_factors_with_levels(r.data, within_factors(r)))
     end
     println(io)
-    anova_table(r; io=io)
+    anova_table(r; io = io)
 end
 
 # Compact printing (for arrays, etc.)

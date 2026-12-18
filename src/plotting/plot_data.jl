@@ -192,6 +192,19 @@ function _prepare_plot_data(
     x_unique = _format_levels(x_levels)
     y_unique = _format_levels(y_levels)
 
+    # Aggregate raw data to one mean per subject × plotted factor combination so
+    # unplotted within-subjects factors collapse to participant-level means
+    raw_data = result.anova.data
+    if !isempty(raw_data) && !isempty(result.anova.design.within_factors)
+        agg_cols = unique(
+            vcat([result.anova.id], result.anova.design.between_factors, effect_factors),
+        )
+        raw_data = combine(
+            groupby(raw_data, agg_cols),
+            result.anova.dv => mean => result.anova.dv,
+        )
+    end
+
     return (
         interaction_data = interaction_data,
         interaction_name = interaction_name,
@@ -206,7 +219,7 @@ function _prepare_plot_data(
         row_indices = row_indices,
         x_unique = x_unique,
         y_unique = y_unique,
-        raw_data = result.anova.data,
+        raw_data = raw_data,
         dv = result.anova.dv,
         id_col = result.anova.id,
     )
@@ -351,6 +364,17 @@ function _extract_plot_setup(
         element_width = config.boxplot.width
         dodge_width, bar_width =
             _auto_calculate_dodge_width(:boxplot, element_width, n_dodge_groups)
+    elseif plot_type == :raincloud
+        if config.dodge_width > 0.0
+            dodge_width = config.dodge_width
+            bar_width = dodge_width / n_dodge_groups
+        elseif n_dodge_groups > 1
+            dodge_width = min(0.76, 0.38 * n_dodge_groups)
+            bar_width = dodge_width / n_dodge_groups
+        else
+            dodge_width = 0.0
+            bar_width = 0.0
+        end
     else
         dodge_width = config.dodge_width
         bar_width = dodge_width / n_dodge_groups

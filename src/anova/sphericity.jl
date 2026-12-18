@@ -25,17 +25,26 @@ sphericity_check(result)
 function sphericity_check(result::AnovaResult)
 
     wf = within_factors(result)
+    bf = between_factors(result)
     isempty(wf) && throw(
         ArgumentError("Sphericity test requires at least one within-subjects factor."),
     )
 
-    # Compute Mauchly's test for each within-subjects effect
+    # Compute Mauchly's test for every effect involving at least one within-subjects factor
+    # (matching R car::Anova / afex, where B × W shares the W error stratum).
     results = DataFrame(Effect = String[], W = Float64[], p = Float64[])
 
-    within_effects = filter(row -> _is_within_effect_in_table(row.Effect, wf), result.table)
-    for row in eachrow(within_effects)
-        effect_factors = _parse_effect_name(row.Effect)
-        W, p = _mauchly_test(result.data, result.dv, result.id, effect_factors)
+    for row in eachrow(result.table)
+        wf_sub = _effect_within_factors(row.Effect, wf)
+        isempty(wf_sub) && continue
+        W, p = _mauchly_test(
+            result.data,
+            result.dv,
+            result.id,
+            wf_sub;
+            between_factors = bf,
+            all_within_factors = wf,
+        )
         push!(results, (Effect = row.Effect, W = W, p = p))
     end
 
@@ -78,14 +87,10 @@ this function will return the result unchanged.
 function sphericity_correction(result::AnovaResult; type::Symbol = :GG)
     type ∉ [:GG, :HF] && throw(ArgumentError("type must be :GG or :HF"))
 
-    # Check if there are within-subjects factors
     within_factors = result.design.within_factors
-    isempty(within_factors) && return result  # No correction needed for between-subjects
+    isempty(within_factors) && return result
 
-    # Create a copy of the table to modify
     corrected_table = copy(result.table)
-
-    # Apply correction
     _sphericity_correction!(
         corrected_table,
         result.data,
@@ -93,9 +98,9 @@ function sphericity_correction(result::AnovaResult; type::Symbol = :GG)
         result.id,
         within_factors,
         type,
+        result.design.between_factors,
     )
 
-    # Return new AnovaResult with corrected table
     return AnovaResult(
         result.data,
         result.dv,
@@ -107,8 +112,22 @@ function sphericity_correction(result::AnovaResult; type::Symbol = :GG)
 end
 
 
-function _mauchly_test(data::DataFrame, dv::Symbol, id::Symbol, factors::Vector{Symbol})
-    components = _get_sphericity_components(data, dv, id, factors)
+function _mauchly_test(
+    data::DataFrame,
+    dv::Symbol,
+    id::Symbol,
+    factors::Vector{Symbol};
+    between_factors::Vector{Symbol} = Symbol[],
+    all_within_factors::Vector{Symbol} = factors,
+)
+    components = _get_sphericity_components(
+        data,
+        dv,
+        id,
+        factors;
+        between_factors = between_factors,
+        all_within_factors = all_within_factors,
+    )
     isnothing(components) && return PERFECT_SPHERICITY_W, PERFECT_SPHERICITY_P
 
     u_matrix, n_contrasts, df, n_conditions = components
@@ -119,17 +138,13 @@ function _mauchly_test(data::DataFrame, dv::Symbol, id::Symbol, factors::Vector{
         return PERFECT_SPHERICITY_W, PERFECT_SPHERICITY_P  # Sphericity automatically satisfied (W=1.0, p=1.0)
     end
 
-    # Compute W statistic
+    # Bartlett-corrected chi-square approximation (matches R stats:::mauchly.test.SSD)
     det_u = det(u_matrix)
     trace_u = tr(u_matrix)
     logW = log(det_u) - n_contrasts * log(trace_u / n_contrasts)
     W = exp(logW)
 
-    # Compute p-value with Bartlett correction
-    # Formula from R's stats:::mauchly.test.SSD 
     rho = 1.0 - (2 * n_contrasts^2 + n_contrasts + 2) / (6 * n_contrasts * df)
-
-    # w2 correction factor (second-order correction)
     w2 =
         (n_contrasts + 2) *
         (n_contrasts - 1) *
@@ -137,79 +152,64 @@ function _mauchly_test(data::DataFrame, dv::Symbol, id::Symbol, factors::Vector{
         (2 * n_contrasts^3 + 6 * n_contrasts^2 + 3 * n_conditions + 2) /
         (288 * (df * n_contrasts * rho)^2)
 
-    # Test statistic (Bartlett-corrected chi-square approximation)
     z = -df * rho * logW
-
-    # Degrees of freedom for chi-square test
     f = n_contrasts * (n_contrasts + 1) / 2 - 1
-
-    # Ensure f > 0 (should be guaranteed by n_contrasts >= 2 check above, but double-check)
     f <= 0 && return PERFECT_SPHERICITY_W, PERFECT_SPHERICITY_P
 
-    # p-value with second-order correction
     Pr1 = 1.0 - cdf(Chisq(f), z)
-    Pr2 = 1.0 - cdf(Chisq(f + 4), z)  # 4 is from Bartlett correction formula (R stats package)
-    p_value = Pr1 + w2 * (Pr2 - Pr1)
-
-    # Ensure p-value is in valid range
-    p_value = max(0.0, min(1.0, p_value))
+    Pr2 = 1.0 - cdf(Chisq(f + 4), z)
+    p_value = clamp(Pr1 + w2 * (Pr2 - Pr1), 0.0, 1.0)
 
     return W, p_value
 end
 
 
-function _compute_SSPE(data::Matrix{Float64})
-    means = vec(mean(data, dims = 1))
-    Y_centered = similar(data)
-    for j = 1:size(data, 2)
-        @views Y_centered[:, j] .= data[:, j] .- means[j]
-    end
-    return Y_centered' * Y_centered
-end
-
-function _build_contrast_matrix_for_effect(factors::Vector{Symbol}, levels::Vector, k::Int)
-    length(factors) == 1 && return _contrast_matrix(k)
-    n_levels_per_factor = length.(levels)
-    factor_contrast_matrices = [_contrast_matrix(n) for n in n_levels_per_factor]
-    combined_contrast_matrix = factor_contrast_matrices[1]
-    for i = 2:length(factor_contrast_matrices)
-        combined_contrast_matrix =
-            kron(combined_contrast_matrix, factor_contrast_matrices[i])
-    end
-    return combined_contrast_matrix
-end
-
 function _get_sphericity_components(
     data::DataFrame,
     dv::Symbol,
     id::Symbol,
-    factors::Vector{Symbol},
+    factors::Vector{Symbol};
+    between_factors::Vector{Symbol} = Symbol[],
+    all_within_factors::Vector{Symbol} = factors,
 )
-    # Get unique subjects and condition levels
-    subject_ids = sort(unique(data[!, id]))
-    factor_levels = [sort(collect(unique(data[!, f]))) for f in factors]
-    n_cells = prod(length.(factor_levels))
+    isempty(factors) && return nothing
+    within_levels = _factor_levels(all_within_factors, data)
+    df_w = prod(within_levels[f] - 1 for f in factors; init = 1)
 
-    # Sphericity test requires at least 3 levels/cells to be meaningful
-    # For 2 levels, sphericity is automatically satisfied (returns nothing, handled in _mauchly_test)
-    n_cells < MIN_LEVELS_FOR_SPHERICITY && return nothing
+    # Sphericity test requires at least 2 degrees of freedom (df_w >= 2).
+    # For df_w = 1 (e.g., 2-level factor or 2×2 interaction), sphericity holds automatically.
+    df_w < MIN_DF_FOR_SPHERICITY && return nothing
 
-    # Build data matrix and compute SSPE using unified function from utils.jl
-    subject_condition_matrix =
-        _subject_condition_matrix(data, dv, id, factors; aggregate = true)
-    sspe_matrix = _compute_SSPE(subject_condition_matrix)
+    # Build full subject × within-condition matrix Y (N × K) and between-subjects design matrix X
+    Y = _subject_condition_matrix(data, dv, id, all_within_factors; aggregate = true)
+    if isempty(between_factors)
+        X = ones(Float64, size(Y, 1), 1)
+    else
+        subject_df = combine(groupby(data, vcat([id], between_factors)), dv => mean => dv)
+        sort!(subject_df, id)
+        X, _ = _between_design_matrix(subject_df, between_factors)
+    end
+    mlm = _fit_mlm_type3(X, Y)
 
-    # Build contrast matrix and compute U
-    contrast_matrix = _build_contrast_matrix_for_effect(factors, factor_levels, n_cells)
-    transformed_sspe = contrast_matrix' * sspe_matrix * contrast_matrix
-    p_transpose_p = contrast_matrix' * contrast_matrix
-    u_matrix = p_transpose_p \ transformed_sspe
+    # Project residual matrix E onto exact orthonormal within-subjects contrast subspace P (K × df_w)
+    P = _within_projection_matrix(all_within_factors, factors, within_levels)
+    EP = mlm.E * P
+    u_matrix = EP' * EP
 
-    n_contrasts = size(transformed_sspe, 1)
-    n_conditions = size(contrast_matrix, 1)
-    df = length(subject_ids) - 1
+    n_contrasts = size(P, 2)
+    n_conditions = size(P, 1)
+    df = mlm.df_error
 
     return u_matrix, n_contrasts, df, n_conditions
+end
+
+function _effect_within_factors(
+    effect_name::String,
+    within_factors::Vector{Symbol},
+)::Vector{Symbol}
+    effect_name == "Intercept" && return Symbol[]
+    isempty(within_factors) && return Symbol[]
+    return [f for f in _parse_effect_name(effect_name) if f in within_factors]
 end
 
 function _is_within_effect_in_table(effect_name::String, within_factors::Vector{Symbol})
@@ -252,6 +252,7 @@ function _sphericity_correction!(
     id::Symbol,
     within_factors::Vector{Symbol},
     type::Symbol,
+    between_factors::Vector{Symbol} = Symbol[],
 )
     type ∉ [:GG, :HF] && throw(ArgumentError("type must be :GG or :HF"))
 
@@ -266,16 +267,24 @@ function _sphericity_correction!(
     eltype(table.DFn) <: Integer && (table[!, :DFn] = Float64.(table.DFn))
     eltype(table.DFd) <: Integer && (table[!, :DFd] = Float64.(table.DFd))
 
-    # Apply corrections to within-subjects effects
+    # Apply corrections to every effect involving at least one within-subjects factor
+    # (pure within effects AND mixed B × W interactions, matching R car::Anova / afex).
     for idx = 1:nrow(table)
         effect_name = table[idx, :Effect]
-        !_is_within_effect_in_table(effect_name, within_factors) && continue
+        wf_sub = _effect_within_factors(effect_name, within_factors)
+        isempty(wf_sub) && continue
 
-        effect_factors = _parse_effect_name(effect_name)
-        components = _get_sphericity_components(data, dv, id, effect_factors)
+        components = _get_sphericity_components(
+            data,
+            dv,
+            id,
+            wf_sub;
+            between_factors = between_factors,
+            all_within_factors = within_factors,
+        )
 
         if isnothing(components)
-            table[idx, :ε] = 1.0  # k=2, sphericity holds
+            table[idx, :ε] = 1.0  # df_w = 1, sphericity holds automatically
             continue
         end
 

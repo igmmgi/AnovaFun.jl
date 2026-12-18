@@ -116,4 +116,46 @@
         @test nrow(result.table) > 0
         @test all(.!isnan.(result.table.F))
     end
+
+    @testset "Generalized eta squared (:ges) matches R afex across all designs" begin
+        # 1. Unbalanced Between 2x3 (in pure between designs, ges == pes)
+        db = CSV.read(joinpath(TEST_DATA_DIR, "data_between_unbalanced_2x3.csv"), DataFrame)
+        rb = anova(db, :dv, :id; between = [:B1, :B2], effect_size = :ges)
+        @test "η²G" in names(rb.table)
+        @test rb.table[rb.table.Effect .== "B1", :η²G][1] ≈ 0.06189144 rtol = 1e-5
+        @test rb.table[rb.table.Effect .== "B2", :η²G][1] ≈ 0.07124288 rtol = 1e-5
+        @test rb.table[rb.table.Effect .== "B1 × B2", :η²G][1] ≈ 0.02426532 rtol = 1e-5
+
+        # 2. Within 2x2x2
+        dw = CSV.read(joinpath(TEST_DATA_DIR, "data_within_2x2x2.csv"), DataFrame)
+        rw = anova(dw, :dv, :subject; within = [:WF1, :WF2, :WF3], effect_size = :ges)
+        @test rw.table[rw.table.Effect .== "WF1", :η²G][1] ≈ 0.000150413 rtol = 1e-4
+        @test rw.table[rw.table.Effect .== "WF2", :η²G][1] ≈ 0.008766216 rtol = 1e-5
+        @test rw.table[rw.table.Effect .== "WF1 × WF2 × WF3", :η²G][1] ≈ 0.000093302 rtol = 1e-4
+
+        # 3. Mixed WB 2x2
+        dm1 = CSV.read(joinpath(TEST_DATA_DIR, "data_mixed_WB_2x2.csv"), DataFrame)
+        rm1 = anova(dm1, :dv, :subject; between = [:BF1], within = [:WF1], effect_size = :ges)
+        @test rm1.table[rm1.table.Effect .== "BF1", :η²G][1] ≈ 0.002859080 rtol = 1e-5
+        @test rm1.table[rm1.table.Effect .== "WF1", :η²G][1] ≈ 0.003188889 rtol = 1e-5
+        @test rm1.table[rm1.table.Effect .== "BF1 × WF1", :η²G][1] ≈ 0.000033092 rtol = 1e-4
+
+        # 4. Unbalanced Mixed BBWWW (2x2 B x 2x3x2 W)
+        dm2 = CSV.read(
+            joinpath(TEST_DATA_DIR, "data_mixed_unbalanced_BBWWW_2x2_2x3x2.csv"),
+            DataFrame,
+        )
+        rm2 = anova(
+            dm2,
+            :dv,
+            :id;
+            between = [:B1, :B2],
+            within = [:W1, :W2, :W3],
+            effect_size = :ges,
+        )
+        @test rm2.table[rm2.table.Effect .== "B1", :η²G][1] ≈ 0.16358050 rtol = 1e-5
+        @test rm2.table[rm2.table.Effect .== "W1", :η²G][1] ≈ 0.03670440 rtol = 1e-5
+        @test rm2.table[rm2.table.Effect .== "B1 × W2", :η²G][1] ≈ 0.02738096 rtol = 1e-5
+        @test rm2.table[rm2.table.Effect .== "W1 × W2 × W3", :η²G][1] ≈ 0.00133765 rtol = 1e-5
+    end
 end

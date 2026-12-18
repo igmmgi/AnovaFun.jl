@@ -40,9 +40,6 @@ Returns the y_unique vector (or nothing) to use for the plot.
 function _prepare_y_unique(plot_data, y_faceting::Bool, config::PlotConfig)
     if isnothing(plot_data.y_unique)
         return nothing
-    elseif y_faceting && !config.legend.when_faceting
-        # Facets distinguish y-levels, no legend needed
-        return nothing
     else
         return _reorder(plot_data.y_unique, config.legend.order)
     end
@@ -76,10 +73,8 @@ function _prepare_panel_spec_parameters(
     config::PlotConfig,
     y_unique,
 )
-    hide_y = _should_hide_y_in_legend(y_faceting, config)
-
-    y_factors_for_spec = hide_y ? Symbol[] : plot_data.y_factors
-    y_levels_for_spec = hide_y ? nothing : y_unique
+    y_factors_for_spec = plot_data.y_factors
+    y_levels_for_spec = y_unique
     col_factors_for_spec = isempty(plot_data.col_factors) ? nothing : plot_data.col_factors
     row_factors_for_spec = isempty(plot_data.row_factors) ? nothing : plot_data.row_factors
 

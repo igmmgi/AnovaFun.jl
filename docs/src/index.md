@@ -14,15 +14,17 @@ AnovaFun.jl provides comprehensive ANOVA functionality for factorial experimenta
 
 ## Features
 
-- **Between-subjects ANOVA** - Compare groups across independent subjects
-- **Within-subjects (Repeated Measures) ANOVA** - Compare conditions within the same subjects
-- **Mixed-design ANOVA** - Combine between and within factors
-- **Estimated Marginal Means (emmeans)** - Calculate marginal means with confidence intervals
-- **Pairwise Comparisons** - Post-hoc tests with multiple comparison adjustments
-- **Sphericity Corrections** - Greenhouse-Geisser and Huynh-Feldt corrections
-- **Effect Sizes** - η² (eta squared), partial η², and ω² (omega squared)
-- **Interactive Plots** - Publication-quality plots via Makie
-- **APA-formatted Tables** - PrettyTables integration for publication-ready output
+- **Between-subjects ANOVA** - Exact Type III ANOVA for balanced and unbalanced designs
+- **Within-subjects (Repeated Measures) ANOVA** - Exact Type III repeated-measures ANOVA
+- **Mixed-design ANOVA** - Arbitrary numbers of between- and within-subjects factors (balanced or unbalanced)
+- **Estimated Marginal Means (`emmeans`)** - Unweighted EMMs and confidence intervals matching R's `afex` + `emmeans`
+- **Pairwise Comparisons (`pairwise`)** - Post-hoc contrasts with `:none`, `:bonferroni`, `:holm`, and `:sidak` adjustments
+- **Sphericity Tests & Corrections** - Mauchly's test plus Greenhouse-Geisser (`:GG`) and Huynh-Feldt (`:HF`) corrections for within and mixed designs
+- **Effect Sizes** - Partial $\eta_p^2$ (`:pes`), generalized $\eta_G^2$ (`:ges`), $\eta^2$ (`:es`), and $\omega^2$ (`:os`)
+- **t-tests** - Paired (with optional participant `id` alignment) and independent (Student and Welch) t-tests
+- **Power Analysis** - Simulation-based power analysis and sample size estimation
+- **Plots** - Publication-quality and interactive plots via Makie (`CairoMakie` / `GLMakie`)
+- **APA Output** - Publication-ready tables (`PrettyTables`) and inline APA formatters (`fstat`, `tstat`, `m_ci`)
 
 ## Quick Start
 

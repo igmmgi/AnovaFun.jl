@@ -545,4 +545,106 @@
         @test isapprox(f2_l2.Lower, -0.2003667, rtol = RTOL_EMMEANS)
         @test isapprox(f2_l2.Upper, 0.1034015, rtol = RTOL_EMMEANS)
     end
+
+    @testset "Sphericity-corrected ANOVA results (GG and HF)" begin
+        data = CSV.read(joinpath(TEST_DATA_DIR, "data_within_3.csv"), DataFrame)
+        res_none = anova(data, :dv, :subject, within = [:WF1], correction = :none)
+        res_gg = anova(data, :dv, :subject, within = [:WF1], correction = :GG)
+        res_hf = anova(data, :dv, :subject, within = [:WF1], correction = :HF)
+
+        em_none = emmeans(res_none, by = :WF1)
+        em_gg = emmeans(res_gg, by = :WF1)
+        em_hf = emmeans(res_hf, by = :WF1)
+
+        @test isapprox(em_gg.means.Mean, em_none.means.Mean, rtol = 1e-12)
+        @test isapprox(em_gg.means.SE, em_none.means.SE, rtol = 1e-12)
+        @test isapprox(em_gg.means.Lower, em_none.means.Lower, rtol = 1e-12)
+        @test isapprox(em_gg.means.Upper, em_none.means.Upper, rtol = 1e-12)
+        @test isapprox(em_hf.means.Mean, em_none.means.Mean, rtol = 1e-12)
+        @test isapprox(em_hf.means.SE, em_none.means.SE, rtol = 1e-12)
+    end
+
+    @testset "Unbalanced Between 2x3: matches R afex + emmeans" begin
+        data = CSV.read(joinpath(TEST_DATA_DIR, "data_between_unbalanced_2x3.csv"), DataFrame)
+        result = anova(data, :dv, :id, between = [:B1, :B2])
+        em_b1 = emmeans(result, by = :B1)
+
+        # R: emmeans(aov_ez("id", "dv", db, between=c("B1","B2"), type=3), ~ B1)
+        a1 = filter(r -> r.Level == "a1", em_b1.means)[1, :]
+        @test a1.N == 24
+        @test isapprox(a1.Mean, 9.856239, rtol = 1e-5)
+        @test isapprox(a1.SE, 0.6812393, rtol = 1e-5)
+        @test isapprox(a1.Lower, 8.489233, rtol = 1e-5)
+        @test isapprox(a1.Upper, 11.22325, rtol = 1e-5)
+
+        a2 = filter(r -> r.Level == "a2", em_b1.means)[1, :]
+        @test a2.N == 34
+        @test isapprox(a2.Mean, 11.504682, rtol = 1e-5)
+        @test isapprox(a2.SE, 0.5727032, rtol = 1e-5)
+        @test isapprox(a2.Lower, 10.355469, rtol = 1e-5)
+        @test isapprox(a2.Upper, 12.65390, rtol = 1e-5)
+    end
+
+    @testset "Unbalanced Mixed BBWWW (2x2 B x 2x3x2 W) with GG: matches R emmeans" begin
+        data = CSV.read(
+            joinpath(TEST_DATA_DIR, "data_mixed_unbalanced_BBWWW_2x2_2x3x2.csv"),
+            DataFrame,
+        )
+        result = anova(
+            data,
+            :dv,
+            :id,
+            between = [:B1, :B2],
+            within = [:W1, :W2, :W3],
+            correction = :GG,
+        )
+
+        # ~ B1
+        em_b1 = emmeans(result, by = :B1)
+        g1 = filter(r -> r.Level == "g1", em_b1.means)[1, :]
+        @test isapprox(g1.Mean, 46.57729, rtol = 1e-5)
+        @test isapprox(g1.SE, 2.043903, rtol = 1e-5)
+        @test isapprox(g1.Lower, 42.41894, rtol = 1e-5)
+        @test isapprox(g1.Upper, 50.73564, rtol = 1e-5)
+
+        g2 = filter(r -> r.Level == "g2", em_b1.means)[1, :]
+        @test isapprox(g2.Mean, 55.31781, rtol = 1e-5)
+        @test isapprox(g2.SE, 2.049303, rtol = 1e-5)
+
+        # ~ W1
+        em_w1 = emmeans(result, by = :W1)
+        w1a = filter(r -> r.Level == "w1a", em_w1.means)[1, :]
+        @test isapprox(w1a.Mean, 49.01855, rtol = 1e-5)
+        @test isapprox(w1a.SE, 1.438227, rtol = 1e-5)
+        w1b = filter(r -> r.Level == "w1b", em_w1.means)[1, :]
+        @test isapprox(w1b.Mean, 52.87656, rtol = 1e-5)
+        @test isapprox(w1b.SE, 1.460102, rtol = 1e-5)
+
+        # ~ B1 * W1
+        em_bw = emmeans(result, by = [:B1, :W1])
+        c11 = filter(r -> r.Level == "g1, w1a", em_bw.means)[1, :]
+        @test isapprox(c11.Mean, 44.23285, rtol = 1e-5)
+        @test isapprox(c11.SE, 2.031275, rtol = 1e-5)
+        c22 = filter(r -> r.Level == "g2, w1b", em_bw.means)[1, :]
+        @test isapprox(c22.Mean, 56.83138, rtol = 1e-5)
+        @test isapprox(c22.SE, 2.067618, rtol = 1e-5)
+    end
+
+    @testset "Unbalanced Mixed BWW (2 x 3x3) with HF: matches R emmeans" begin
+        data = CSV.read(
+            joinpath(TEST_DATA_DIR, "data_mixed_unbalanced_BWW_2_3x3.csv"),
+            DataFrame,
+        )
+        result =
+            anova(data, :dv, :id, between = [:B1], within = [:W1, :W2], correction = :HF)
+        em_bw = emmeans(result, by = [:B1, :W1])
+
+        r11 = filter(r -> r.Level == "G1, a1", em_bw.means)[1, :]
+        @test isapprox(r11.Mean, 20.90409, rtol = 1e-5)
+        @test isapprox(r11.SE, 1.819687, rtol = 1e-5)
+
+        r23 = filter(r -> r.Level == "G2, a3", em_bw.means)[1, :]
+        @test isapprox(r23.Mean, 20.38687, rtol = 1e-5)
+        @test isapprox(r23.SE, 4.089343, rtol = 1e-5)
+    end
 end

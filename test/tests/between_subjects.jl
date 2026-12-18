@@ -103,4 +103,45 @@
         @test isapprox(g1_l2.Lower, -0.2274921, rtol = RTOL_EMMEANS)
         @test isapprox(g1_l2.Upper, 0.2952883, rtol = RTOL_EMMEANS)
     end
+
+    @testset "Unbalanced Between 2x3 (Type III vs R afex)" begin
+        data = CSV.read(joinpath(TEST_DATA_DIR, "data_between_unbalanced_2x3.csv"), DataFrame)
+        result = anova(data, :dv, :id; between = [:B1, :B2])
+
+        # Reference values from R: afex::aov_ez("id", "dv", d, between = c("B1", "B2"), type = 3)
+        expected = Dict(
+            "B1" => Dict(
+                :DFn => 1,
+                :DFd => 52,
+                :SSn => 37.81114947,
+                :SSd => 573.1157883,
+                :F => 3.430685059,
+                :p => 0.06967587282,
+            ),
+            "B2" => Dict(
+                :DFn => 2,
+                :DFd => 52,
+                :SSn => 43.96242664,
+                :SSd => 573.1157883,
+                :F => 1.994401683,
+                :p => 0.1463713609,
+            ),
+            "B1 × B2" => Dict(
+                :DFn => 2,
+                :DFd => 52,
+                :SSn => 14.25268243,
+                :SSd => 573.1157883,
+                :F => 0.6465879158,
+                :p => 0.5279895159,
+            ),
+        )
+        check_anova_result(result, expected)
+        for (eff, exp_d) in expected
+            r = filter(row -> row.Effect == eff, result.table)[1, :]
+            @test isapprox(r.SSn, exp_d[:SSn], rtol = 1e-6)
+            @test isapprox(r.SSd, exp_d[:SSd], rtol = 1e-6)
+            @test isapprox(r.F, exp_d[:F], rtol = 1e-6)
+            @test isapprox(r.p, exp_d[:p], rtol = 1e-6)
+        end
+    end
 end

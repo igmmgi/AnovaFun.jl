@@ -10,11 +10,11 @@ Perform ANOVA on factorial designs including repeated measures (within-subjects)
 - `within::Union{AbstractVector{Symbol}, Nothing}`: Vector of Symbols naming within-subjects (repeated measures) factors (default: `nothing`)
 - `between::Union{AbstractVector{Symbol}, Nothing}`: Vector of Symbols naming between-subjects factors (default: `nothing`)
 - `correction::Symbol`: Sphericity correction type for within-subjects effects. Options: `:none` (default), `:GG` (Greenhouse-Geisser), or `:HF` (Huynh-Feldt). When not `:none`, adds `ε` (epsilon) column and adjusts degrees of freedom and p-values in the ANOVA table.
-- `effect_size::Symbol`: Effect size to include. Options: `:none` (no effect sizes), `:es` (eta squared, η²), `:pes` (partial eta squared, η²ₚ, default), `:os` (omega squared, ω²)
+- `effect_size::Symbol`: Effect size to include. Options: `:none` (no effect sizes), `:es` (eta squared, η²), `:pes` (partial eta squared, η²ₚ, default), `:ges` (generalized eta squared, η²G), `:os` (omega squared, ω²)
 
 # Returns
 An `AnovaResult` object containing:
-- `table::DataFrame`: ANOVA table with columns: Effect, DFn, DFd, SSn, SSd, MSE, F, p, sig, and optionally ε (epsilon), η², η²ₚ, ω²
+- `table::DataFrame`: ANOVA table with columns: Effect, DFn, DFd, SSn, SSd, MSE, F, p, sig, and optionally ε (epsilon), η²ₚ, η²G, η², ω²
 - `design::DesignInfo`: Design metadata (type: `:between`, `:within`, or `:mixed`, factors, number of subjects)
 - `model`: Fitted linear model (GLM.TableRegressionModel) for diagnostics (residuals, fitted values, coefficients, etc.)
 - `data::DataFrame`: Original data used for analysis
@@ -87,33 +87,8 @@ function _factor_subsets(factors::Vector{Symbol}; include_empty::Bool = false)
     return subsets
 end
 
-# ============================================================================
-# Sum of Squares (SS) Calculation Functions
-# ============================================================================
-# All SS calculations follow the inclusion-exclusion principle:
-# SS(A×B) = SS(A) + SS(B) - SS(∅) for interactions
-# 
-# Pattern: _*_effect_ss wraps _inclusion_exclusion with a raw SS function
-# - _raw_ss_within_interaction: for pure within-subjects effects
-# - _raw_ss_between: for pure between-subjects effects  
-# - _raw_general_ss: for mixed-design effects
-# ============================================================================
-
-# Generic inclusion-exclusion function for computing interaction SS
-function _inclusion_exclusion(factors::Vector{Symbol}, raw_ss_func::Function)
-    length(factors) == 1 && return raw_ss_func(factors)
-
-    subsets = _factor_subsets(factors, include_empty = true)
-    k = length(factors)
-    ss_value = 0.0
-
-    for subset in subsets
-        coeff = (-1)^(k - length(subset))
-        ss_value += coeff * raw_ss_func(subset)
-    end
-
-    return ss_value
-end
+# Type III Multivariate Linear Model (MLM) core shared by between, within, and mixed ANOVA
+# (matches R's afex::aov_ez / car::Anova(..., type = 3)).
 
 function _contrast_matrix(n_levels::Int)
     contrast_matrix = zeros(n_levels, n_levels - 1)
@@ -124,17 +99,120 @@ function _contrast_matrix(n_levels::Int)
     return contrast_matrix
 end
 
-function _sspe(y::Matrix{Float64})
-    y_mean = mean(y, dims = 1)
-    y_centered = y .- y_mean
-    return y_centered' * y_centered
+# Orthonormal basis for the (n_levels - 1)-dimensional zero-sum contrast subspace
+function _orthonormal_contrast(n_levels::Int)::Matrix{Float64}
+    return Matrix(qr(_contrast_matrix(n_levels)).Q)[:, 1:(n_levels-1)]
 end
 
-function _multivariate_ssd(SSPE::Matrix{Float64}, P::Matrix{Float64})
-    p_transpose_p = P' * P
-    projected_sspe = P' * SSPE * P
-    return tr(projected_sspe * inv(p_transpose_p))
+# Orthonormal projection matrix P (K × df_W) for a within-subjects effect subset.
+# Columns are mutually orthonormal (P' * P = I), ordered to match _subject_condition_matrix
+# (last within-factor varies fastest).
+function _within_projection_matrix(
+    within_factors::Vector{Symbol},
+    within_subset::Vector{Symbol},
+    within_levels::Dict{Symbol,Int},
+)::Matrix{Float64}
+    isempty(within_factors) && return ones(1, 1)
+    mats = Matrix{Float64}[
+        let k = within_levels[f]
+            f in within_subset ? _orthonormal_contrast(k) : fill(1.0 / sqrt(k), k, 1)
+        end for f in within_factors
+    ]
+    return reduce(kron, mats)
 end
+
+# Build full-factorial Type III (contr.sum) between-subjects design matrix X (N × p_B)
+# for a 1-row-per-subject DataFrame sorted by subject id, along with column ranges for
+# each between-subjects subset (including Symbol[] for Intercept).
+function _between_design_matrix(
+    subject_df::AbstractDataFrame,
+    between_factors::Vector{Symbol},
+)
+    n_subj = nrow(subject_df)
+    term_cols = Dict{Vector{Symbol},UnitRange{Int}}()
+    term_cols[Symbol[]] = 1:1
+
+    if isempty(between_factors)
+        return ones(Float64, n_subj, 1), term_cols
+    end
+
+    # Precompute contr.sum indicator block per factor
+    factor_blocks = Dict{Symbol,Matrix{Float64}}()
+    for b in between_factors
+        lvls = sort(unique(subject_df[!, b]))
+        lvl_map = Dict(v => i for (i, v) in enumerate(lvls))
+        C_b = _contrast_matrix(length(lvls))
+        M_b = Matrix{Float64}(undef, n_subj, size(C_b, 2))
+        col_vals = subject_df[!, b]
+        for i = 1:n_subj
+            @views M_b[i, :] .= C_b[lvl_map[col_vals[i]], :]
+        end
+        factor_blocks[b] = M_b
+    end
+
+    blocks = Matrix{Float64}[ones(Float64, n_subj, 1)]
+    col_cursor = 2
+    for b_sub in _factor_subsets(between_factors)
+        if length(b_sub) == 1
+            blk = factor_blocks[b_sub[1]]
+        else
+            sub_mats = [factor_blocks[b] for b in b_sub]
+            df_b = prod(size(m, 2) for m in sub_mats)
+            blk = Matrix{Float64}(undef, n_subj, df_b)
+            for i = 1:n_subj
+                row_vec = reduce(kron, [vec(@view m[i, :]) for m in sub_mats])
+                @views blk[i, :] .= row_vec
+            end
+        end
+        push!(blocks, blk)
+        df_b = size(blk, 2)
+        term_cols[b_sub] = col_cursor:(col_cursor+df_b-1)
+        col_cursor += df_b
+    end
+
+    X = hcat(blocks...)
+    return X, term_cols
+end
+
+# Fit multivariate linear model Y = X * B + E using QR decomposition and compute
+# (X' * X)^(-1) for exact Type III hypothesis SSP matrices (matches R car::Anova / afex).
+function _fit_mlm_type3(X::Matrix{Float64}, Y::Matrix{Float64})
+    n_subj, p_b = size(X)
+    df_error = n_subj - p_b
+    df_error <= 0 && throw(
+        ArgumentError(
+            "Not enough observations to estimate between-subject error variance.",
+        ),
+    )
+    F_qr = qr(X)
+    R_mat = UpperTriangular(F_qr.R)
+    min_diag = minimum(abs.(diag(R_mat)))
+    min_diag <= 1e-10 * max(1.0, opnorm(X, Inf)) && throw(
+        ArgumentError(
+            "Between-subjects design matrix is rank-deficient (e.g., empty cell(s)); cannot compute Type III ANOVA.",
+        ),
+    )
+    B_hat = F_qr \ Y
+    E = Y - X * B_hat
+    R_inv = inv(R_mat)
+    XtX_inv = R_inv * R_inv'
+    return (; B_hat, E, XtX_inv, df_error)
+end
+
+# Exact Type III effect SS for between term `term_idx` projected onto orthonormal `P`.
+function _type3_effect_ss(
+    B_hat::Matrix{Float64},
+    XtX_inv::Matrix{Float64},
+    term_idx::UnitRange{Int},
+    P::Matrix{Float64},
+)::Float64
+    V = @views B_hat[term_idx, :] * P
+    C = Symmetric(@view XtX_inv[term_idx, term_idx])
+    return max(0.0, tr(V' * (C \ V)))
+end
+
+# Exact error SS for within-subjects projection `P` (tr(P' * E' * E * P) = ||E * P||_F^2).
+_type3_error_ss(E::Matrix{Float64}, P::Matrix{Float64})::Float64 = sum(abs2, E * P)
 
 
 function _univariate_model(data::DataFrame, dv::Symbol, design::DesignInfo)
@@ -198,21 +276,34 @@ function _effect_sizes!(
     results::DataFrame,
     data::DataFrame,
     dv::Symbol,
+    design_info::DesignInfo,
     effect_size::Symbol,
 )
     if effect_size == :pes
-        # partial eta squared (η²ₚ): SS_effect / (SS_effect + SS_error)
+        # Partial eta squared (η²ₚ): SS_effect / (SS_effect + SS_error)
         results[!, :η²ₚ] = results.SSn ./ (results.SSn .+ results.SSd)
+    elseif effect_size == :ges
+        # Generalized eta squared (η²G; Bakeman 2005 / Olejnik & Algina 2003, matching R afex)
+        # Denominator uses the sum of all unique error strata across the design.
+        ss_err_total = if design_info.type == :between
+            isempty(results) ? 0.0 : first(results.SSd)
+        else
+            bf_set = Set(design_info.between_factors)
+            sum(
+                row.SSd for row in eachrow(results) if
+                row.Effect == "Intercept" ||
+                all(f -> f ∉ bf_set, _parse_effect_name(row.Effect));
+                init = 0.0,
+            )
+        end
+        results[!, :η²G] = results.SSn ./ (results.SSn .+ ss_err_total)
     elseif effect_size in [:es, :os]
-
         grand_mean = mean(data[!, dv])
         ss_total = sum((data[!, dv] .- grand_mean) .^ 2)
 
         if effect_size == :es
-            # eta squared (η²): SS_effect / SS_total
             results[!, :η²] = results.SSn ./ ss_total
         else
-            # omega squared (ω²): (SS_effect - df_effect * MS_error) / (SS_total + MS_error)
             ms_error = results.SSd ./ results.DFd
             omega_squared =
                 (results.SSn .- results.DFn .* ms_error) ./ (ss_total .+ ms_error)
@@ -232,17 +323,23 @@ function _finalize_results!(
     within_factors::Vector{Symbol} = Symbol[],
     id::Symbol = :id,
 )
-    correction != :none &&
-        _sphericity_correction!(results, data, dv, id, within_factors, correction)
-    effect_size != :none && _effect_sizes!(results, data, dv, effect_size)
+    correction != :none && _sphericity_correction!(
+        results,
+        data,
+        dv,
+        id,
+        within_factors,
+        correction,
+        design_info.between_factors,
+    )
+    effect_size != :none && _effect_sizes!(results, data, dv, design_info, effect_size)
     _significance!(results)
 
     # Sort rows according to factor order
     all_factors_ordered = all_factors(design_info)
     if !isempty(all_factors_ordered)
-        # Create a sorting key: order by number of factors, then by factor order
         function sort_key(effect_name::String)
-            effect_name == "Intercept" && return (0, Int[])  # Intercept first
+            effect_name == "Intercept" && return (0, Int[])
             effect_factors = _parse_effect_name(effect_name)
             order_indices = [findfirst(==(f), all_factors_ordered) for f in effect_factors]
             return (length(effect_factors), order_indices)
@@ -252,7 +349,7 @@ function _finalize_results!(
 
     # Reorder columns
     base_cols = [:Effect, :DFn, :DFd, :SSn, :SSd, :MSE, :F, :p, :sig]
-    optional_cols = [:ε, :η²ₚ, :η², :ω²]
+    optional_cols = [:ε, :η²ₚ, :η²G, :η², :ω²]
     cols_to_select =
         vcat(base_cols, [col for col in optional_cols if col in propertynames(results)])
     select!(results, cols_to_select)

@@ -69,9 +69,11 @@ function sphericity(result::AnovaResult, effect::String; format::Symbol = :markd
     row = _get_anova_row(result, effect)
     isnothing(row) && return ""
     hasproperty(row, :ε) || return ""
+    eps_val = row.ε
+    (ismissing(eps_val) || isnan(eps_val) || eps_val >= 1.0) && return ""
 
     symbols = _get_symbols(format)
-    return "$(symbols.epsilon) = $(@sprintf("%.2f", row.ε))"
+    return "$(symbols.epsilon) = $(@sprintf("%.2f", eps_val))"
 end
 
 """
@@ -114,6 +116,9 @@ function fstat(result::AnovaResult, effect::String; format::Symbol = :markdown)
     if hasproperty(row, :η²ₚ)
         es_val = row.η²ₚ
         es_label = symbols.eta_p2
+    elseif hasproperty(row, :η²G)
+        es_val = row.η²G
+        es_label = symbols.eta_g2
     elseif hasproperty(row, :η²)
         es_val = row.η²
         es_label = symbols.eta2
@@ -186,6 +191,45 @@ function tstat(result; format::Symbol = :markdown)
     end
 
     return join(parts, ", ")
+end
+
+"""
+    tstat(pw::PairwiseResult, row::Int; adjusted::Bool = true, format::Symbol = :markdown)
+    tstat(pw::PairwiseResult, contrast::String; context = nothing, adjusted::Bool = true, format::Symbol = :markdown)
+
+Format a contrast row from a `PairwiseResult` in APA style. Uses `p_adj` when `adjusted = true`
+(default) or unadjusted `p` when `adjusted = false`.
+"""
+function tstat(
+    pw::PairwiseResult,
+    row::Int;
+    adjusted::Bool = true,
+    format::Symbol = :markdown,
+)
+    (1 <= row <= nrow(pw.table)) ||
+        throw(BoundsError(pw.table, row))
+    r = pw.table[row, :]
+    p_val = adjusted && hasproperty(r, :p_adj) ? r.p_adj : r.p
+    return tstat((; df = r.df, t = r.t, p = p_val); format = format)
+end
+
+function tstat(
+    pw::PairwiseResult,
+    contrast::String;
+    context::Union{String,Nothing} = nothing,
+    adjusted::Bool = true,
+    format::Symbol = :markdown,
+)
+    idx = findfirst(eachrow(pw.table)) do r
+        r.Contrast == contrast && (isnothing(context) || r.Context == context)
+    end
+    isnothing(idx) && throw(
+        ArgumentError(
+            isnothing(context) ? "Contrast '$contrast' not found in pairwise table." :
+            "Contrast '$contrast' with context '$context' not found in pairwise table.",
+        ),
+    )
+    return tstat(pw, idx; adjusted = adjusted, format = format)
 end
 
 """

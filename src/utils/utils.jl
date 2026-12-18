@@ -71,12 +71,11 @@ function _adjust_ci(se::Float64, df::Int, method::Symbol, n::Int, alpha::Float64
     if method == :none
         t_crit = quantile(TDist(df), 1 - alpha / 2)
         return t_crit * se
-    elseif method == :bonferroni
+    elseif method == :bonferroni || method == :holm
+        # Matches R's emmeans: Holm p-values pair with Bonferroni simultaneous CIs
         t_crit = quantile(TDist(df), 1 - (alpha / (2 * n)))
         return t_crit * se
     elseif method == :sidak
-        # Sidak: adjusted confidence level = (1 - alpha)^(1/k)
-        # Per-item alpha = 1 - (1 - alpha)^(1/k)
         adjusted_alpha = 1 - (1 - alpha)^(1 / n)
         t_crit = quantile(TDist(df), 1 - adjusted_alpha / 2)
         return t_crit * se
@@ -116,16 +115,20 @@ function _subject_condition_matrix(
     # Initialize matrix
     Y = zeros(Float64, n_id, n_conditions)
 
-    # Build index maps
+    # Build index maps (lexicographical / row-major order: last factor varies fastest,
+    # matching kron(M_1, M_2, ..., M_m) in multivariate contrast projections)
     id_map = Dict{eltype(ids),Int}(id_val => idx for (idx, id_val) in enumerate(ids))
     cond_map = Dict{Tuple,Int}()
+    cond_labels = Vector{String}(undef, n_conditions)
     sizehint!(cond_map, n_conditions)
-    for (idx, combo) in enumerate(Iterators.product(condition_levels...))
+    for (idx, rev_combo) in enumerate(Iterators.product(reverse(condition_levels)...))
+        combo = reverse(rev_combo)
         cond_map[combo] = idx
+        cond_labels[idx] =
+            join(["$(effect_factors[k])=$(combo[k])" for k in eachindex(effect_factors)], ", ")
     end
 
     if aggregate
-        # Accumulate and average (for sphericity tests with potential repeated observations)
         data_sums = zeros(Float64, n_id, n_conditions)
         data_counts = zeros(Int, n_id, n_conditions)
 
@@ -143,8 +146,11 @@ function _subject_condition_matrix(
 
         for i = 1:n_id, j = 1:n_conditions
             count = data_counts[i, j]
-            count == 0 &&
-                throw(ArgumentError("Missing data for subject $(ids[i]) and condition $j"))
+            count == 0 && throw(
+                ArgumentError(
+                    "Missing data for subject $(ids[i]) in condition ($(cond_labels[j]))",
+                ),
+            )
             Y[i, j] = data_sums[i, j] / count
         end
     else
@@ -291,7 +297,8 @@ function _update_means_df_error_column!(
 end
 
 # Compute within-participant error bars and return vector of error values
-# Uses Cousineau-Morey method 
+# Uses Cousineau-Morey (2014) method, collapsing unplotted within-subjects factors
+# to subject-level means and normalizing within each between-subjects stratum.
 function _within_errors(
     means_df::DataFrame,
     raw_data::DataFrame,
@@ -309,53 +316,70 @@ function _within_errors(
         return nothing
     end
 
-    # Step 1: Calculate individual means per subject and grand mean and join
-    id_means_df = combine(groupby(raw_data, id_col), dv => mean => :subj_mean)
-    grand_mean_all = mean(id_means_df.subj_mean)
-    data_with_means = leftjoin(raw_data, id_means_df, on = id_col)
-
-    # Step 2: Normalize data (Cousineau & O'Brien 2014, Equation 2)
-    data_with_means[!, :new_dv] =
-        data_with_means[!, dv] .- data_with_means.subj_mean .+ grand_mean_all
-
-    # Step 3: Compute y_bar per within condition and join to DataFrame
-    y_bar_df = combine(groupby(data_with_means, within_factors), :new_dv => mean => :y_bar)
-    data_with_means = leftjoin(data_with_means, y_bar_df, on = within_factors)
-
-    # Step 4: Apply Morey correction (Cousineau & O'Brien 2014, Equation 4)
-    # new_z = sqrt(J / (J - 1)) * (new_y - y_bar[within_fac]) + y_bar[within_fac]
-    J = nrow(y_bar_df)
-    morey_correction = J > 1 ? sqrt(J / (J - 1)) : 1.0
-    data_with_means[!, :corrected_dv] =
-        morey_correction .* (data_with_means.new_dv .- data_with_means.y_bar) .+
-        data_with_means.y_bar
-
-    # Step 5: Compute error values - build up vector to replace error column
     alpha = 1 - confidence_level
 
-    # Compute SEs for all effects with within-subject factors and update means_df
+    # Compute Cousineau-Morey SE/CI separately for each effect in means_df
     for effect_name in unique(means_df.Effect)
         effect_name == "Grand Mean" && continue
 
         effect_factors = _parse_effect_name(effect_name)
         effect_within_factors = [f for f in effect_factors if f in within_factors]
         isempty(effect_within_factors) && continue
+        effect_between_factors = [f for f in effect_factors if f ∉ within_factors]
 
-        # Compute SE for each level combination
-        se_df = combine(groupby(data_with_means, effect_factors)) do group
-            corrected_values = group[!, :corrected_dv]
-            n_obs = length(corrected_values)
-            cell_se = n_obs > 1 ? std(corrected_values) / sqrt(n_obs) : 0.0
+        # Collapse any unplotted within-subjects factors to 1 score per subject × effect_within
+        agg_cols = unique(vcat([id_col], effect_between_factors, effect_within_factors))
+        eff_data = combine(groupby(raw_data, agg_cols), dv => mean => dv)
 
-            if compute_ci
-                df_for_ci = n_obs - 1
-                t_critical =
-                    df_for_ci > 0 ? quantile(TDist(df_for_ci), 1 - alpha / 2) : 1.0
-                (computed_error = cell_se * t_critical,)
-            else
-                (computed_error = cell_se,)
+        # Normalize within each between-subjects stratum (or all subjects if none)
+        strata =
+            isempty(effect_between_factors) ? [eff_data] :
+            collect(groupby(eff_data, effect_between_factors))
+        se_frames = DataFrame[]
+
+        for stratum in strata
+            stratum_df = DataFrame(stratum)
+
+            # Step 1: Individual means per subject and stratum grand mean
+            id_means_df = combine(groupby(stratum_df, id_col), dv => mean => :subj_mean)
+            grand_mean_stratum = mean(id_means_df.subj_mean)
+            norm_df = leftjoin(stratum_df, id_means_df, on = id_col)
+
+            # Step 2: Normalize data (Cousineau & O'Brien 2014, Equation 2)
+            norm_df[!, :new_dv] =
+                norm_df[!, dv] .- norm_df.subj_mean .+ grand_mean_stratum
+
+            # Step 3: Condition means of normalized scores within this stratum
+            y_bar_df =
+                combine(groupby(norm_df, effect_within_factors), :new_dv => mean => :y_bar)
+            norm_df = leftjoin(norm_df, y_bar_df, on = effect_within_factors)
+
+            # Step 4: Apply Morey correction (Cousineau & O'Brien 2014, Equation 4)
+            J = nrow(y_bar_df)
+            morey_correction = J > 1 ? sqrt(J / (J - 1)) : 1.0
+            norm_df[!, :corrected_dv] =
+                morey_correction .* (norm_df.new_dv .- norm_df.y_bar) .+ norm_df.y_bar
+
+            # Step 5: Compute SE/CI per cell (1 score per subject)
+            stratum_se = combine(groupby(norm_df, effect_factors)) do group
+                corrected_values = group[!, :corrected_dv]
+                n_subj = length(corrected_values)
+                cell_se = n_subj > 1 ? std(corrected_values) / sqrt(n_subj) : 0.0
+
+                if compute_ci
+                    df_for_ci = n_subj - 1
+                    t_critical =
+                        df_for_ci > 0 ? quantile(TDist(df_for_ci), 1 - alpha / 2) : 1.0
+                    (computed_error = cell_se * t_critical,)
+                else
+                    (computed_error = cell_se,)
+                end
             end
+            push!(se_frames, stratum_se)
         end
+
+        isempty(se_frames) && continue
+        se_df = vcat(se_frames...)
 
         # Determine factor order from means_df Level strings
         effect_means = filter(r -> r.Effect == effect_name, means_df)

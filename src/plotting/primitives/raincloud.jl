@@ -220,40 +220,22 @@ function _plot_raincloud_errorbars!(
     config,
     errorbars,
 )
-    if errorbars == :none
-        return nothing
-    end
-
-    # Plot left error bar
-    if !isempty(left_group_data)
-        left_mean = left_group_data[1].row.Mean
-        left_distance = _get_error_distance(left_group_data[1].row, errorbars)
+    errorbars == :none && return nothing
+    for (x_pos, gdata, col) in (
+        (left_x, left_group_data, left_color),
+        (right_x, right_group_data, right_color),
+    )
+        isempty(gdata) && continue
         _plot_errorbars!(
             ax,
-            left_x,
-            left_mean,
-            left_distance,
+            x_pos,
+            gdata[1].row.Mean,
+            _get_error_distance(gdata[1].row, errorbars),
             config,
             errorbars;
-            color = left_color,
+            color = col,
         )
     end
-
-    # Plot right error bar
-    if !isempty(right_group_data)
-        right_mean = right_group_data[1].row.Mean
-        right_distance = _get_error_distance(right_group_data[1].row, errorbars)
-        _plot_errorbars!(
-            ax,
-            right_x,
-            right_mean,
-            right_distance,
-            config,
-            errorbars;
-            color = right_color,
-        )
-    end
-
     return nothing
 end
 
@@ -489,45 +471,6 @@ function _sync_element_visibility!(main_plot, elements)
 end
 
 """
-    _plot_2x2_group_components!(ax, y_data, positions, color, alpha, violin_width, 
-                                violin_kw, boxplot_kw, config, individual_data, side)
-
-Plot violin, boxplot, and scatter points for a single group in a 2x2 raincloud layout.
-`positions` should be a named tuple with `violin_x`, `box_x`, and `points_x`.
-Returns (points_x_list, points_y_list, elements).
-
-NOTE: This is a compatibility wrapper that delegates to _render_raincloud_components!
-"""
-function _plot_2x2_group_components!(
-    ax,
-    y_data,
-    positions,
-    color,
-    alpha,
-    violin_width,
-    violin_kw,
-    boxplot_kw,
-    config,
-    individual_data,
-    side::Symbol;
-    label = nothing,
-)
-    spec = RaincloudComponentSpec(
-        ax,
-        y_data isa Vector{Float64} ? y_data : collect(Float64, y_data),
-        positions,
-        color,
-        Float64(alpha),
-        Float64(violin_width),
-        side,
-        individual_data,
-        label,
-    )
-
-    return _render_raincloud_components!(spec, config, violin_kw, boxplot_kw)
-end
-
-"""
     _calculate_2x2_positions(pre_center, post_center, config)
 
 Calculate all x positions for a 2x2 raincloud layout. Components straddle their centers
@@ -667,6 +610,7 @@ function _finalize_2x2_group!(
 end
 
 function _plot_raincloud!(plot_spec::PlotPanelSpec, facet_ctx::FacetContext)
+    setup = _extract_plot_setup(plot_spec, facet_ctx.y_faceting, :raincloud)
     _plot_distribution_base!(
         plot_spec,
         facet_ctx,
@@ -696,6 +640,15 @@ function _plot_raincloud!(plot_spec::PlotPanelSpec, facet_ctx::FacetContext)
                     kw_dict[:color] =
                         _apply_alpha_to_color(kw_dict[:color], Float32(alpha))
                 end
+            end
+
+            # Scale raincloud sub-elements to fit cleanly inside dodged slots
+            if setup.n_dodge_groups > 1 && setup.bar_width > 0.0
+                slot = setup.bar_width
+                get!(kw_dict, :cloud_width, min(0.75, slot * 0.52))
+                get!(kw_dict, :boxplot_width, min(0.1, slot * 0.16))
+                get!(kw_dict, :jitter_width, min(0.1, slot * 0.16))
+                get!(kw_dict, :gap, min(0.2, slot * 0.10))
             end
 
             rainclouds!(ax, x, y; kw_dict...)
@@ -1082,8 +1035,9 @@ function _plot_raincloud_custom_2x2!(
         )
     end
     if isnothing(setup.y_unique) || length(setup.y_unique) != 2
+        n_y = isnothing(setup.y_unique) ? 0 : length(setup.y_unique)
         error(
-            "raincloud_custom_2x2 requires y_grouping with exactly 2 levels. Current y_grouping has $(length(setup.y_unique)) levels: $(setup.y_unique)",
+            "raincloud_custom_2x2 requires y_grouping with exactly 2 levels. Current y_grouping has $n_y levels: $(setup.y_unique)",
         )
     end
 
@@ -1147,9 +1101,8 @@ function _plot_raincloud_custom_2x2!(
     # Calculate positions for all groups
     positions = _calculate_2x2_positions(1.0, 2.0, setup.config)
 
-    # Plot all four group/time combinations using helper
     # Labels only on pre (first x-position) to avoid duplicate legend entries
-    pre_g1_result = _plot_2x2_group_components!(
+    pre_g1_result = _plot_raincloud_side!(
         setup.ax,
         pre_g1.y,
         positions.pre_group1,
@@ -1158,12 +1111,12 @@ function _plot_raincloud_custom_2x2!(
         violin_width,
         violin_kw,
         boxplot_kw,
-        setup.config,
         individual_data,
-        :left;
+        :left,
+        setup.config;
         label = _resolve_legend_label(setup.config, y_level_1, setup.y_unique),
     )
-    pre_g2_result = _plot_2x2_group_components!(
+    pre_g2_result = _plot_raincloud_side!(
         setup.ax,
         pre_g2.y,
         positions.pre_group2,
@@ -1172,12 +1125,12 @@ function _plot_raincloud_custom_2x2!(
         violin_width,
         violin_kw,
         boxplot_kw,
-        setup.config,
         individual_data,
-        :left;
+        :left,
+        setup.config;
         label = _resolve_legend_label(setup.config, y_level_2, setup.y_unique),
     )
-    post_g1_result = _plot_2x2_group_components!(
+    post_g1_result = _plot_raincloud_side!(
         setup.ax,
         post_g1.y,
         positions.post_group1,
@@ -1186,11 +1139,11 @@ function _plot_raincloud_custom_2x2!(
         violin_width,
         violin_kw,
         boxplot_kw,
-        setup.config,
         individual_data,
         :right,
+        setup.config,
     )
-    post_g2_result = _plot_2x2_group_components!(
+    post_g2_result = _plot_raincloud_side!(
         setup.ax,
         post_g2.y,
         positions.post_group2,
@@ -1199,33 +1152,30 @@ function _plot_raincloud_custom_2x2!(
         violin_width,
         violin_kw,
         boxplot_kw,
-        setup.config,
         individual_data,
         :right,
+        setup.config,
     )
 
-    # Combine elements for each group
-    group1_elements = vcat(pre_g1_result[3], post_g1_result[3])
-    group2_elements = vcat(pre_g2_result[3], post_g2_result[3])
+    group1_elements = vcat(pre_g1_result.elements, post_g1_result.elements)
+    group2_elements = vcat(pre_g2_result.elements, post_g2_result.elements)
 
-    # Plot connecting lines between Pre and Post for each group
     group1_connecting_lines = Any[]
     group2_connecting_lines = Any[]
 
     if _can_plot_individual_data(individual_data, setup.raw_data, setup.id_col, setup.dv) &&
        individual_data == :connected_points
-        # Group 1 connecting lines
         group1_pre_map = _build_subject_point_map(
             pre_g1.data,
-            pre_g1_result[1],
-            pre_g1_result[2],
+            pre_g1_result.points_x,
+            pre_g1_result.points_y,
             setup.id_col,
             setup.dv,
         )
         group1_post_map = _build_subject_point_map(
             post_g1.data,
-            post_g1_result[1],
-            post_g1_result[2],
+            post_g1_result.points_x,
+            post_g1_result.points_y,
             setup.id_col,
             setup.dv,
         )
@@ -1237,18 +1187,17 @@ function _plot_raincloud_custom_2x2!(
             color = color_group1,
         )
 
-        # Group 2 connecting lines
         group2_pre_map = _build_subject_point_map(
             pre_g2.data,
-            pre_g2_result[1],
-            pre_g2_result[2],
+            pre_g2_result.points_x,
+            pre_g2_result.points_y,
             setup.id_col,
             setup.dv,
         )
         group2_post_map = _build_subject_point_map(
             post_g2.data,
-            post_g2_result[1],
-            post_g2_result[2],
+            post_g2_result.points_x,
+            post_g2_result.points_y,
             setup.id_col,
             setup.dv,
         )

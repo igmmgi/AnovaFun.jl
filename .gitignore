@@ -27,5 +27,8 @@ Manifest*.toml
 LocalPreferences.toml
 JuliaLocalPreferences.toml
 
+# Generated test plot outputs
+test/plot_anova_outputs/
+
 # IDE
 .idea/

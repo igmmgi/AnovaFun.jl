@@ -3007,6 +3007,52 @@ end
             save_mutating_plot("within SE sub-position", fig)
         end
     end  # @testset "plot_anova! (Mutating)"
+
+    @testset "Sphericity-corrected and collapsed multi-factor plots" begin
+        d3 = CSV.read(joinpath(TEST_DATA_DIR, "data_within_3.csv"), DataFrame)
+        for corr in (:GG, :HF)
+            r3 = anova(d3, :dv, :subject, within = [:WF1], correction = corr)
+            fig = plot_anova(r3, x_grouping = :WF1, errorbars = :withinCI)
+            @test fig isa Figure
+        end
+
+        dm = CSV.read(
+            joinpath(TEST_DATA_DIR, "data_mixed_unbalanced_BBWWW_2x2_2x3x2.csv"),
+            DataFrame,
+        )
+        rm = anova(
+            dm,
+            :dv,
+            :id,
+            between = [:B1, :B2],
+            within = [:W1, :W2, :W3],
+            correction = :GG,
+        )
+        @test plot_anova(
+            rm,
+            x_grouping = :W1,
+            y_grouping = :B1,
+            facet_cols = :W2,
+            facet_rows = :B2,
+            plot_type = :line,
+            errorbars = :withinSE,
+            individual_data = :connected_points,
+        ) isa Figure
+        @test plot_anova(
+            rm,
+            x_grouping = :W1,
+            y_grouping = :B1,
+            plot_type = :raincloud,
+        ) isa Figure
+        @test plot_anova(
+            rm,
+            x_grouping = :W1,
+            y_grouping = :B1,
+            plot_type = :raincloud_custom_2x2,
+            errorbars = :withinSE,
+            individual_data = :connected_points,
+        ) isa Figure
+    end
 end
 
 # Print summary

@@ -3,7 +3,25 @@
 Format based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/);
 versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [0.5.0] - Unreleased
+## [0.6.0] - 2026-12-18
+
+### Fixed
+
+- Unified between-, within-, and mixed-design ANOVA, sphericity corrections, `emmeans`, and `pairwise` onto a Type III MLM engine matching R (`afex` / `emmeans`), fixing unbalanced designs, mixed-design pairwise SEs, sphericity for `Between × Within` effects, and `:GG`/`:HF` crashes in `emmeans`/`pairwise`/`plot_anova`.
+- Fixed participant-level data aggregation, Cousineau–Morey `:withinSE`/`:withinCI` on collapsed and mixed designs, and `:raincloud` multi-group dodging in `plot_anova`.
+- Fixed trial-level within-balance warnings, `ε = 1.00` reporting in `sphericity()`/`fstat()`, DF rounding in `anova_table()`, and removed the internal `error` column from `emmeans_table()`.
+
+### Added
+
+- Generalized eta-squared (`effect_size = :ges`, `:η²G`).
+- Holm adjustment (`adjust = :holm`) in `pairwise()`.
+- Welch's t-test (`var_equal = false`) in `independent_ttest`, `id` alignment in `paired_ttest`, and `tstat(::PairwiseResult, ...)`.
+
+### Changed
+
+- `legend_when_faceting` now defaults to `false` (single legend on faceted plots).
+
+## [0.5.0] - 2026-10-15
 
 ### Changed
 

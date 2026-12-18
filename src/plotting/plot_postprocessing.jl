@@ -45,15 +45,25 @@ function _apply_layout_adjustments!(grid::FacetGrid, facet_spec::FacetSpec)
 end
 
 """
-    _add_legends_to_grid!(grid, y_unique, y_factors, config)
+    _add_legends_to_grid!(grid, y_unique, y_factors, y_faceting, config)
 
-Add legends to the appropriate axes in the grid based on legend_when_faceting setting.
-If legend_when_faceting is true, adds legend to all panels. Otherwise, only to first panel.
+Add legends to the appropriate axes in the grid based on `legend_when_faceting` and `y_faceting`.
+- If `y_faceting && !config.legend.when_faceting`: omits the redundant legend (facet titles label y-levels).
+- If `config.legend.when_faceting`: adds legend to all panels.
+- Otherwise: adds a single legend on the first panel (`grid.axes[1, 1]`).
 """
-function _add_legends_to_grid!(grid::FacetGrid, y_unique, y_factors, config::PlotConfig)
-    if config.legend.when_faceting # legend on each facet
+function _add_legends_to_grid!(
+    grid::FacetGrid,
+    y_unique,
+    y_factors,
+    y_faceting::Bool,
+    config::PlotConfig,
+)
+    if _should_hide_y_in_legend(y_faceting, config)
+        return nothing
+    elseif config.legend.when_faceting # legend on each facet
         _add_legend.(grid.axes, Ref(y_unique), Ref(y_factors), Ref(config))
-    else # legend only on first facet
+    else # single legend on first facet
         _add_legend(grid.axes[1, 1], y_unique, y_factors, config)
     end
 end

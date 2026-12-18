@@ -1,3 +1,15 @@
+function _table_format(backend::Symbol)
+    if backend == :latex
+        return LatexTableFormat(; @latex__no_vertical_lines)
+    elseif backend == :markdown
+        return MarkdownTableFormat()
+    elseif backend == :text
+        return TextTableFormat(; @text__no_vertical_lines)
+    else
+        throw(ArgumentError("backend must be one of: markdown, latex, text."))
+    end
+end
+
 """
     anova_table(result::AnovaResult; backend=:text, include_intercept=false, include_ss=false, include_mse=false, include_es=true, include_sig=true, title="ANOVA Table", io=stdout)
 
@@ -40,18 +52,8 @@ function anova_table(
     io::IO = stdout,
 )
 
-    backends = [:markdown, :latex, :text]
-    backend ∉ backends &&
-        throw(ArgumentError("backend must be one of: $(join(backends, ", "))."))
-
+    tf = _table_format(backend)
     aov_table = copy(result.table)
-    if backend == :latex
-        tf = LatexTableFormat(; @latex__no_vertical_lines)
-    elseif backend == :markdown
-        tf = MarkdownTableFormat()
-    else # :text
-        tf = TextTableFormat(; @text__no_vertical_lines)
-    end
 
     # deal with rows
     if !include_intercept
@@ -61,7 +63,7 @@ function anova_table(
     # Remove columns based on options
     !include_ss && _remove_columns!(aov_table, [:SSn, :SSd])
     !include_mse && _remove_columns!(aov_table, [:MSE])
-    !include_es && _remove_columns!(aov_table, [:η², :η²ₚ, :ω²])
+    !include_es && _remove_columns!(aov_table, [:η², :η²ₚ, :η²G, :ω²])
     !include_sig && _remove_columns!(aov_table, [:sig])
 
     # Format numeric columns
@@ -71,11 +73,17 @@ function anova_table(
         :MSE => 2,
         :F => 2,
         :η²ₚ => 3,
+        :η²G => 3,
         :η² => 3,
         :ω² => 3,
         :ε => 3,
     )
-    anova_special_cases = Dict(:p => (p -> p < 0.001 ? "< .001" : @sprintf("%.3f", p)))
+    df_fmt = df -> isinteger(df) ? string(Int(df)) : @sprintf("%.2f", df)
+    anova_special_cases = Dict(
+        :DFn => df_fmt,
+        :DFd => df_fmt,
+        :p => (p -> p < 0.001 ? "< .001" : @sprintf("%.3f", p)),
+    )
     _format_columns!(aov_table, anova_format_map; special_cases = anova_special_cases)
 
     # Find the column index of "sig" for the footnote
@@ -130,20 +138,7 @@ function emmeans_table(
     io::IO = stdout,
 )
 
-    backends = [:markdown, :latex, :text]
-    backend ∉ backends &&
-        throw(ArgumentError("backend must be one of: $(join(backends, ", "))."))
-
-    # Set up table format (common for both grouped and ungrouped)
-    if backend == :latex
-        tf = LatexTableFormat(; @latex__no_vertical_lines)
-    elseif backend == :markdown
-        tf = MarkdownTableFormat()
-    else # :text
-        tf = TextTableFormat(; @text__no_vertical_lines)
-    end
-
-    # Format map (common for both grouped and ungrouped)
+    tf = _table_format(backend)
     emmeans_format_map = Dict(:Mean => 2, :SD => 2, :SE => 2, :Lower => 2, :Upper => 2)
 
     # If grouping is specified, display grouped output
@@ -154,7 +149,8 @@ function emmeans_table(
         sorted_group_keys = sort(collect(keys(group_data)))
         first_group = true
         for group_key in sorted_group_keys
-            group_df = group_data[group_key]
+            group_df = copy(group_data[group_key])
+            _remove_columns!(group_df, [:error])
             _format_columns!(group_df, emmeans_format_map)
 
             # Create title with group information
@@ -186,6 +182,7 @@ function emmeans_table(
         end
     else # Standard (ungrouped) display
         mm_table = copy(result.means)
+        _remove_columns!(mm_table, [:error])
         _format_columns!(mm_table, emmeans_format_map)
 
         pretty_table(
@@ -302,18 +299,8 @@ function pairwise_table(
     io::IO = stdout,
 )
 
-    backends = [:markdown, :latex, :text]
-    backend ∉ backends &&
-        throw(ArgumentError("backend must be one of: $(join(backends, ", "))."))
-
+    tf = _table_format(backend)
     pw_table = copy(result.table)
-    if backend == :latex
-        tf = LatexTableFormat(; @latex__no_vertical_lines)
-    elseif backend == :markdown
-        tf = MarkdownTableFormat()
-    else # :text
-        tf = TextTableFormat(; @text__no_vertical_lines)
-    end
 
     # Remove Context column if it's empty or all the same
     if hasproperty(pw_table, :Context)

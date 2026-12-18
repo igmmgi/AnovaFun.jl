@@ -144,10 +144,10 @@ function validate_correction(correction::Symbol)
 end
 
 function validate_effect_size(effect_size::Symbol)
-    if effect_size ∉ [:none, :es, :pes, :os]
+    if effect_size ∉ [:none, :es, :pes, :ges, :os]
         throw(
             ArgumentError(
-                "Invalid effect size: $effect_size. Valid options: :none, :es (eta squared), :pes (partial eta squared), :os (omega squared)",
+                "Invalid effect size: $effect_size. Valid options: :none, :es (eta squared), :pes (partial eta squared), :ges (generalized eta squared), :os (omega squared)",
             ),
         )
     end
@@ -177,15 +177,11 @@ function check_data_balance(data::AbstractDataFrame, id::Symbol, within, between
 end
 
 function check_within_balance(data::AbstractDataFrame, id::Symbol, within)
-    # Expected number of observations per subject
-    within_levels = [length(unique(data[!, f])) for f in within]
-    expected_obs = prod(within_levels)
-
-    # Count subjects with missing observations
-    obs_counts = combine(groupby(data, id), nrow => :n_obs)
-    missing_count = count(row -> row.n_obs != expected_obs, eachrow(obs_counts))
-
-    return missing_count
+    # Count unique within-factor cell combinations per subject (handles trial-level data)
+    expected_cells = prod(length(unique(data[!, f])) for f in within)
+    unique_cells = unique(data, vcat([id], within))
+    cell_counts = combine(groupby(unique_cells, id), nrow => :n_cells)
+    return count(row -> row.n_cells != expected_cells, eachrow(cell_counts))
 end
 
 function check_between_balance(data::AbstractDataFrame, id::Symbol, between)
