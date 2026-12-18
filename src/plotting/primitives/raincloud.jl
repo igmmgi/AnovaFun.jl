@@ -93,8 +93,13 @@ function _plot_raincloud_violin!(
     isempty(y_data) && return nothing
     violin_x = fill(x_pos, length(y_data))
     violin_kw = copy(base_kwargs)
+    pop!(violin_kw, :show_mean, nothing)
+    pop!(violin_kw, :show_line, nothing)
     violin_kw[:width] = width
     violin_kw[:side] = side
+    if get(violin_kw, :strokecolor, nothing) == :match && !isnothing(color)
+        violin_kw[:strokecolor] = _apply_alpha_to_color(color, 0.7)
+    end
     if !haskey(violin_kw, :color) && !isnothing(color)
         violin_kw[:color] = _apply_alpha_to_color(color, alpha)
     end

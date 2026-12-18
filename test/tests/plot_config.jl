@@ -11,6 +11,8 @@ using Test
         @test config.violin.width == 0.25
         @test config.violin.alpha == 0.3
         @test config.violin.strokecolor == :grey
+        @test config.violin.show_mean == false
+        @test config.violin.show_line == false
         @test config.boxplot.show_median == true
         @test config.boxplot.show_outliers == false
         @test config.errorbar.linewidth == 2

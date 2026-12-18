@@ -3,6 +3,17 @@
 Format based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/);
 versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.7.0] - 2026-12-18
+
+### Added
+
+- `anova(..., effect_size = [:pes, :ges])` and `effect_size = :all` for computing multiple effect sizes in a single pass.
+- `violin_show_mean`, `violin_show_line`, and `violin_strokecolor = :match` options in `plot_anova` / `plot_anova!` to overlay dodged group means, connecting lines, and error bars (including `:withinSE`/`:withinCI`) onto `:violin` plots.
+
+### Fixed
+
+- `legend_labels` now applies cleanly to distribution plots (`:violin`, `:boxplot`).
+
 ## [0.6.0] - 2026-12-18
 
 ### Fixed

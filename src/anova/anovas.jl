@@ -10,7 +10,7 @@ Perform ANOVA on factorial designs including repeated measures (within-subjects)
 - `within::Union{AbstractVector{Symbol}, Nothing}`: Vector of Symbols naming within-subjects (repeated measures) factors (default: `nothing`)
 - `between::Union{AbstractVector{Symbol}, Nothing}`: Vector of Symbols naming between-subjects factors (default: `nothing`)
 - `correction::Symbol`: Sphericity correction type for within-subjects effects. Options: `:none` (default), `:GG` (Greenhouse-Geisser), or `:HF` (Huynh-Feldt). When not `:none`, adds `ε` (epsilon) column and adjusts degrees of freedom and p-values in the ANOVA table.
-- `effect_size::Symbol`: Effect size to include. Options: `:none` (no effect sizes), `:es` (eta squared, η²), `:pes` (partial eta squared, η²ₚ, default), `:ges` (generalized eta squared, η²G), `:os` (omega squared, ω²)
+- `effect_size::Union{Symbol, AbstractVector{Symbol}}`: Effect size(s) to include. Options: `:none`, `:all`, `:es` (η²), `:pes` (η²ₚ, default), `:ges` (η²G), `:os` (ω²), or a vector such as `[:pes, :ges]`
 
 # Returns
 An `AnovaResult` object containing:
@@ -51,7 +51,7 @@ function anova(
     within::Union{AbstractVector{Symbol},Nothing} = nothing,
     between::Union{AbstractVector{Symbol},Nothing} = nothing,
     correction::Symbol = :none,
-    effect_size::Symbol = :pes,
+    effect_size::Union{Symbol,AbstractVector{Symbol}} = :pes,
 )
 
     validate_anova_inputs(data, dv, id, within, between, correction, effect_size)
@@ -272,38 +272,61 @@ function _significance!(results::DataFrame)
     return results
 end
 
+function _normalize_effect_sizes(effect_size::Symbol)::Vector{Symbol}
+    effect_size == :none && return Symbol[]
+    effect_size == :all && return [:pes, :ges, :es, :os]
+    return [effect_size]
+end
+
+function _normalize_effect_sizes(effect_sizes::AbstractVector{Symbol})::Vector{Symbol}
+    out = Symbol[]
+    for es in effect_sizes
+        for expanded in _normalize_effect_sizes(es)
+            expanded in out || push!(out, expanded)
+        end
+    end
+    return out
+end
+
 function _effect_sizes!(
     results::DataFrame,
     data::DataFrame,
     dv::Symbol,
     design_info::DesignInfo,
-    effect_size::Symbol,
+    effect_size::Union{Symbol,AbstractVector{Symbol}},
 )
-    if effect_size == :pes
-        # Partial eta squared (η²ₚ): SS_effect / (SS_effect + SS_error)
-        results[!, :η²ₚ] = results.SSn ./ (results.SSn .+ results.SSd)
-    elseif effect_size == :ges
-        # Generalized eta squared (η²G; Bakeman 2005 / Olejnik & Algina 2003, matching R afex)
-        # Denominator uses the sum of all unique error strata across the design.
-        ss_err_total = if design_info.type == :between
-            isempty(results) ? 0.0 : first(results.SSd)
-        else
-            bf_set = Set(design_info.between_factors)
-            sum(
-                row.SSd for row in eachrow(results) if
-                row.Effect == "Intercept" ||
-                all(f -> f ∉ bf_set, _parse_effect_name(row.Effect));
-                init = 0.0,
-            )
-        end
-        results[!, :η²G] = results.SSn ./ (results.SSn .+ ss_err_total)
-    elseif effect_size in [:es, :os]
-        grand_mean = mean(data[!, dv])
-        ss_total = sum((data[!, dv] .- grand_mean) .^ 2)
+    es_list = _normalize_effect_sizes(effect_size)
+    isempty(es_list) && return results
 
-        if effect_size == :es
+    ss_total = if (:es in es_list || :os in es_list)
+        grand_mean = mean(data[!, dv])
+        sum((data[!, dv] .- grand_mean) .^ 2)
+    else
+        0.0
+    end
+
+    for es in es_list
+        if es == :pes
+            # Partial eta squared (η²ₚ): SS_effect / (SS_effect + SS_error)
+            results[!, :η²ₚ] = results.SSn ./ (results.SSn .+ results.SSd)
+        elseif es == :ges
+            # Generalized eta squared (η²G; Bakeman 2005 / Olejnik & Algina 2003, matching R afex)
+            # Denominator uses the sum of all unique error strata across the design.
+            ss_err_total = if design_info.type == :between
+                isempty(results) ? 0.0 : first(results.SSd)
+            else
+                bf_set = Set(design_info.between_factors)
+                sum(
+                    row.SSd for row in eachrow(results) if
+                    row.Effect == "Intercept" ||
+                    all(f -> f ∉ bf_set, _parse_effect_name(row.Effect));
+                    init = 0.0,
+                )
+            end
+            results[!, :η²G] = results.SSn ./ (results.SSn .+ ss_err_total)
+        elseif es == :es
             results[!, :η²] = results.SSn ./ ss_total
-        else
+        elseif es == :os
             ms_error = results.SSd ./ results.DFd
             omega_squared =
                 (results.SSn .- results.DFn .* ms_error) ./ (ss_total .+ ms_error)
@@ -318,7 +341,7 @@ function _finalize_results!(
     data::DataFrame,
     dv::Symbol,
     design_info::DesignInfo,
-    effect_size::Symbol,
+    effect_size::Union{Symbol,AbstractVector{Symbol}},
     correction::Symbol,
     within_factors::Vector{Symbol} = Symbol[],
     id::Symbol = :id,
@@ -332,7 +355,7 @@ function _finalize_results!(
         correction,
         design_info.between_factors,
     )
-    effect_size != :none && _effect_sizes!(results, data, dv, design_info, effect_size)
+    _effect_sizes!(results, data, dv, design_info, effect_size)
     _significance!(results)
 
     # Sort rows according to factor order

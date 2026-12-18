@@ -143,13 +143,25 @@ function validate_correction(correction::Symbol)
     end
 end
 
+const _VALID_EFFECT_SIZES = (:es, :pes, :ges, :os)
+
 function validate_effect_size(effect_size::Symbol)
-    if effect_size ∉ [:none, :es, :pes, :ges, :os]
+    if effect_size ∉ (:none, :all, _VALID_EFFECT_SIZES...)
         throw(
             ArgumentError(
-                "Invalid effect size: $effect_size. Valid options: :none, :es (eta squared), :pes (partial eta squared), :ges (generalized eta squared), :os (omega squared)",
+                "Invalid effect size: $effect_size. Valid options: :none, :all, :es (eta squared), :pes (partial eta squared), :ges (generalized eta squared), :os (omega squared), or a vector of these.",
             ),
         )
+    end
+end
+
+function validate_effect_size(effect_size::AbstractVector{Symbol})
+    isempty(effect_size) && return nothing
+    if :none in effect_size && length(unique(effect_size)) > 1
+        throw(ArgumentError("Cannot combine :none with other effect sizes: $effect_size"))
+    end
+    for es in effect_size
+        validate_effect_size(es)
     end
 end
 

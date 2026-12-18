@@ -107,7 +107,7 @@ function _plot_to_panel!(
     if plot_type ∈ [:line, :bar]
         _plot_emmeans_based!(plot_spec, plot_type, errorbars, facet_ctx, individual_data)
     elseif plot_type == :violin
-        _plot_violin!(plot_spec, facet_ctx, individual_data)
+        _plot_violin!(plot_spec, facet_ctx, errorbars, individual_data)
     elseif plot_type == :boxplot
         _plot_boxplot!(plot_spec, facet_ctx, individual_data)
     elseif plot_type == :raincloud

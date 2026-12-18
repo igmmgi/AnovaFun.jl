@@ -16,6 +16,10 @@ function _configure_distribution_plot_kwargs!(
     plot_specific_kw = _extract_kwargs(to_dict(config), prefix)
     merge!(kw, plot_specific_kw)
 
+    # Strip AnovaFun-only overlay toggles before forwarding to Makie primitives
+    pop!(kw, :show_mean, nothing)
+    pop!(kw, :show_line, nothing)
+
     # Set width if not already specified
     kw[:width] = get(kw, :width, width)
 
@@ -26,6 +30,9 @@ function _configure_distribution_plot_kwargs!(
 
     # Handle color and alpha
     group_color = _get_group_color(config, plot_idx)
+    if get(kw, :strokecolor, nothing) == :match && !isnothing(group_color)
+        kw[:strokecolor] = _apply_alpha_to_color(group_color, 0.7)
+    end
     _handle_distribution_alpha!(kw, group_color)
 end
 
@@ -162,7 +169,8 @@ function _iterate_distribution_y_levels(setup, y_faceting::Bool, plot_func::Func
     if !isnothing(setup.y_unique)
         for (idx, y_level) in enumerate(setup.y_unique)
             plot_idx = y_faceting ? 1 : idx
-            plot_func(y_level, plot_idx, string(y_level))
+            label = _resolve_legend_label(setup.config, y_level, setup.y_unique)
+            plot_func(y_level, plot_idx, label)
         end
     else
         plot_func(nothing, 1, nothing)

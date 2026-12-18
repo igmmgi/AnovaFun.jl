@@ -158,4 +158,29 @@
         @test rm2.table[rm2.table.Effect .== "B1 × W2", :η²G][1] ≈ 0.02738096 rtol = 1e-5
         @test rm2.table[rm2.table.Effect .== "W1 × W2 × W3", :η²G][1] ≈ 0.00133765 rtol = 1e-5
     end
+
+    @testset "Multiple effect sizes (vector and :all)" begin
+        dw = CSV.read(joinpath(TEST_DATA_DIR, "data_within_2x2x2.csv"), DataFrame)
+        r_pes = anova(dw, :dv, :subject; within = [:WF1, :WF2, :WF3], effect_size = :pes)
+        r_ges = anova(dw, :dv, :subject; within = [:WF1, :WF2, :WF3], effect_size = :ges)
+        r_both = anova(dw, :dv, :subject; within = [:WF1, :WF2, :WF3], effect_size = [:pes, :ges])
+
+        @test "η²ₚ" in names(r_both.table)
+        @test "η²G" in names(r_both.table)
+        @test r_both.table.η²ₚ ≈ r_pes.table.η²ₚ
+        @test r_both.table.η²G ≈ r_ges.table.η²G
+
+        r_all = anova(dw, :dv, :subject; within = [:WF1, :WF2], effect_size = :all)
+        for col in ("η²ₚ", "η²G", "η²", "ω²")
+            @test col in names(r_all.table)
+        end
+
+        r_empty = anova(dw, :dv, :subject; within = [:WF1], effect_size = Symbol[])
+        for col in ("η²ₚ", "η²G", "η²", "ω²")
+            @test !(col in names(r_empty.table))
+        end
+
+        @test_throws ArgumentError anova(dw, :dv, :subject; within = [:WF1], effect_size = [:none, :pes])
+        @test_throws ArgumentError anova(dw, :dv, :subject; within = [:WF1], effect_size = [:pes, :bogus])
+    end
 end

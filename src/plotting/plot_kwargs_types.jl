@@ -24,6 +24,8 @@ Base.@kwdef struct ViolinKwargs
     datalimits::Any = extrema
     width::Float64 = 0.25
     alpha::Union{Float64,Bool} = 0.3
+    show_mean::Bool = false
+    show_line::Bool = false
 end
 
 """Boxplot customization (prefix: `boxplot_`)."""

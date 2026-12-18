@@ -8,6 +8,7 @@ This file contains:
 function _plot_violin!(
     plot_spec::PlotPanelSpec,
     facet_ctx::FacetContext,
+    errorbars::Symbol = :none,
     individual_data::Symbol = :none,
 )
     _plot_distribution_base!(
@@ -15,6 +16,9 @@ function _plot_violin!(
         facet_ctx,
         :violin,
         individual_data,
-        (ax, x, y; kw...) -> violin!(ax, x, y; kw...),
+        (ax, x, y; kw...) -> violin!(ax, x, y; kw...);
+        errorbars = errorbars,
+        show_mean = plot_spec.config.violin.show_mean,
+        show_line = plot_spec.config.violin.show_line,
     )
 end

@@ -3052,6 +3052,18 @@ end
             errorbars = :withinSE,
             individual_data = :connected_points,
         ) isa Figure
+        @test plot_anova(
+            rm,
+            x_grouping = :W1,
+            y_grouping = :B1,
+            facet_cols = :W2,
+            plot_type = :violin,
+            errorbars = :withinSE,
+            violin_show_mean = true,
+            violin_show_line = true,
+            violin_strokecolor = :match,
+            legend_labels = ["Group 1", "Group 2"],
+        ) isa Figure
     end
 end
 
